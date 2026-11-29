@@ -196,11 +196,13 @@ class="ui">Multi-part Download to this computer</span> (or <span class="ui">Mult
 Upload to …</span>, <span class="ui">Multi-part Copy to …</span>), shown in colour in the
 menu.</p>
 <ul>
-  <li>The item is there only where it helps: for a file of 1&nbsp;GiB or more, copied from
-    an FTP server (to this computer or to an SFTP server), or uploaded from this computer to
-    an SFTP server. Other files in the selection, and
-    folders, are copied as usual. Dragging and the plain <span class="ui">Download</span>
-    always copy whole files.</li>
+  <li>The item is there only where it helps: for a file of 1&nbsp;GiB or more, or a folder,
+    copied from an FTP server (to this computer or to an SFTP server), or uploaded from this
+    computer to an SFTP server. Files of 1&nbsp;GiB or more, in the selection or inside its
+    folders, are copied in parts; the others are copied whole, as usual. Inside a folder, a
+    large file's extra parts use the connections its other files leave free, so they join
+    in as those finish. Dragging and the plain <span class="ui">Download</span> always copy
+    whole files.</li>
   <li>A file uses up to the site's <span class="ui">Parts per file</span> connections
     (under <span class="ui">Advanced</span> in the Login dialog; usually 8, site to site the
     lower of the two), apart from its <span class="ui">Files at once</span>, which counts
