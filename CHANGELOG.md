@@ -7,6 +7,8 @@ becomes its release notes on GitHub.
 
 ## [Unreleased]
 
+## [0.31.1] - 2026-11-29
+
 ### Changed
 
 - The Multi-part copy is offered for folders too: files of 1 GiB or more inside them are
@@ -17,6 +19,11 @@ becomes its release notes on GitHub.
 - Browsing an FTP site while transfers use all its connections (several downloads, or a
   file in parts) no longer waits for one of them to finish: two connections are always
   kept for listings and other commands.
+
+### Security
+
+- `curve25519-dalek` (used by SSH) updated to 5.1.0 for RUSTSEC-2026-0620, a
+  miscalculation in its AVX-512 code. ShuttleSCP's builds do not use that code.
 
 ## [0.31.0] - 2026-11-29
 
@@ -760,7 +767,8 @@ The first public release: a public beta. Feedback and bug reports are welcome on
 - Update checks (Help › Check for Updates, and daily at startup, which can be turned
   off). Updates are installed only when signed with the ShuttleSCP release key.
 
-[Unreleased]: https://github.com/dsalvado/shuttlescp/compare/v0.31.0...HEAD
+[Unreleased]: https://github.com/dsalvado/shuttlescp/compare/v0.31.1...HEAD
+[0.31.1]: https://github.com/dsalvado/shuttlescp/compare/v0.31.0...v0.31.1
 [0.31.0]: https://github.com/dsalvado/shuttlescp/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/dsalvado/shuttlescp/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/dsalvado/shuttlescp/compare/v0.28.1...v0.29.0
