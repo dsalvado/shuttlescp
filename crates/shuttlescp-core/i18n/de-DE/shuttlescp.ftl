@@ -427,6 +427,7 @@ login-unfinished-tab = Unvollendet
 login-unfinished-tab-count = Unvollendet ({ $count })
 login-unfinished-one-site = Markieren Sie jeweils nur Übertragungen einer Site (oder eines Site-Paars).
 login-unfinished-site-gone = Ihre Site wurde gelöscht, daher kann sie nicht fortgesetzt werden. Verwerfen vergisst sie (löschen Sie Teildateien von Hand).
+login-unfinished-then-none = —
 login-unfinished-folder = { $folder } ({ $place })
 login-unfinished-what =
     { $kind ->
@@ -484,6 +485,7 @@ login-detail-transfer = Übertragung:
 login-detail-from = Von:
 login-detail-to = Nach:
 login-detail-saved = Gespeichert:
+login-detail-then = Nach Abschluss:
 login-discard-tooltip = Anmelden, die Teildateien der markierten Übertragungen löschen und sie vergessen
 login-resume-tooltip = Anmelden und die markierten Übertragungen dort fortsetzen, wo sie stoppten
 login-show-at-startup = Beim Start anzeigen
@@ -772,31 +774,34 @@ settings-error-invalid = ungültige Einstellungen in { $path }: { $reason }
 folder-error-into-itself = ein Ordner kann nicht in sich selbst verschoben werden
 folder-error-exists = es gibt bereits einen Ordner „{ $folder }“
 
-## When Done: actions on a transfer's copies once every file has arrived.
+## Actions when complete ("When Done" in the code): on a transfer's copies once every file has arrived.
 when-done-not-all = { $count ->
         [one] 1 Eintrag wurde nicht erledigt
        *[other] { $count } Einträge wurden nicht erledigt
     }
-when-done-menu = Wenn fertig
+when-done-menu = Aktionen nach Abschluss
 when-done-rename = Umbenennen…
 when-done-permissions = Berechtigungen setzen…
 when-done-delete-source = Quelle löschen…
-when-done-remove = Aktionen für „Wenn fertig“ entfernen
-when-done-rename-title = Umbenennen, wenn fertig
+when-done-rename-title = Umbenennen nach Abschluss
 when-done-rename-prompt = Neuer Name für { $name }, sobald alle Dateien angekommen sind:
 when-done-set = Festlegen
-when-done-delete-title = Quelle löschen, wenn fertig
+when-done-delete-title = Quelle löschen nach Abschluss
 when-done-delete-question = { $subject } von { $place } löschen, wenn fertig?
 when-done-delete-detail = Sobald alle Dateien angekommen sind (und geprüft wurden), wird das Original gelöscht. Das lässt sich nicht rückgängig machen.
-when-done-line = Wenn fertig: { $actions }
+when-done-line = Nach Abschluss: { $actions }
 when-done-part-permissions = Berechtigungen setzen
 when-done-part-delete = Quelle löschen
 when-done-part-rename = umbenennen in „{ $name }“
 when-done-waiting = wartet, bis alle Dateien angekommen sind
-when-done-step-permissions = Wenn fertig: Berechtigungen werden gesetzt…
-when-done-step-delete = Wenn fertig: Quelle wird gelöscht…
-when-done-step-rename = Wenn fertig: wird umbenannt…
-when-done-asking-sudo = Wenn fertig: wartet auf das sudo-Passwort
-when-done-finished = Wenn fertig: erledigt
+when-done-step-permissions = Nach Abschluss: Berechtigungen werden gesetzt…
+when-done-step-delete = Nach Abschluss: Quelle wird gelöscht…
+when-done-step-rename = Nach Abschluss: wird umbenannt…
+when-done-asking-sudo = Nach Abschluss: wartet auf das sudo-Passwort
+when-done-finished = Nach Abschluss: erledigt
 when-done-no-password = es wurde kein sudo-Passwort eingegeben
-when-done-failed = Wenn fertig fehlgeschlagen: { $reason }
+when-done-failed = Aktion nach Abschluss fehlgeschlagen: { $reason }
+when-done-undo-rename = Rückgängig: umbenennen in „{ $name }“
+when-done-undo-permissions = Rückgängig: Berechtigungen setzen
+when-done-undo-delete = Rückgängig: Quelle löschen
+when-done-waiting-title = Wartet auf den Abschluss

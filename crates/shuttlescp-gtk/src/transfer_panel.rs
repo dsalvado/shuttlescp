@@ -330,6 +330,9 @@ pub enum TransferPanelMsg {
     /// parts (nothing is copied).
     #[cfg(debug_assertions)]
     GalleryParts,
+    /// Development aid for the UI gallery: open the made-up download's right-click menu.
+    #[cfg(debug_assertions)]
+    GalleryMenu,
     /// The user picked a When Done action for a job (right-click its line): ask for its
     /// details.
     AskWhenDone {
@@ -345,8 +348,13 @@ pub enum TransferPanelMsg {
         /// The action.
         change: WhenDoneChange,
     },
-    /// Remove a job's When Done actions (the copy is left as it is).
-    RemoveWhenDone(u64),
+    /// Undo one of a job's When Done actions before it runs (the copy is left as it is).
+    RemoveWhenDone {
+        /// The job.
+        job: u64,
+        /// Which action.
+        action: WhenDoneChoice,
+    },
     /// Sudo wants a password for a job's When Done permissions: ask for it (`again`
     /// after a wrong one).
     WhenDoneSudoPassword {
@@ -429,13 +437,8 @@ struct WhenDoneMenu {
     rename: bool,
     permissions: bool,
     delete_source: bool,
-    remove: bool,
-}
-
-impl WhenDoneMenu {
-    fn any(self) -> bool {
-        self.rename || self.permissions || self.delete_source || self.remove
-    }
+    /// The actions waiting can be undone, one by one.
+    undo: bool,
 }
 
 /// Notifications sent to the main window.
@@ -598,6 +601,8 @@ struct RowWidgets {
     can_raise: Rc<Cell<bool>>,
     /// The When Done entries the row's right-click menu offers.
     when_done_menu: Rc<Cell<WhenDoneMenu>>,
+    /// The job's When Done actions waiting, for the menu's undo entries.
+    when_done_actions: Rc<RefCell<WhenDone>>,
 }
 
 /// State shared by the panel and its list rows.
@@ -837,14 +842,36 @@ impl Component for TransferPanel {
             TransferPanelMsg::Start(job) => self.start(job, None, WhenDone::default(), &sender),
             #[cfg(debug_assertions)]
             TransferPanelMsg::GalleryParts => self.gallery_parts(&sender),
+            #[cfg(debug_assertions)]
+            TransferPanelMsg::GalleryMenu => {
+                let shared = self.shared.borrow();
+                let opened = shared.jobs.keys().next_back().and_then(|&id| {
+                    let key = RowKey {
+                        job: id,
+                        item: None,
+                    };
+                    let widgets = shared.bound.get(&key)?;
+                    let menu = row_menu(
+                        key,
+                        widgets.can_start_now.get(),
+                        false,
+                        widgets.when_done_menu.get(),
+                        &widgets.when_done_actions.borrow(),
+                    );
+                    Some(open_row_menu(&widgets.line, &menu, 120.0, 12.0))
+                });
+                if opened.is_none() {
+                    tracing::warn!("UI gallery: no transfer line to open a menu on");
+                }
+            }
             TransferPanelMsg::AskWhenDone { job, action } => {
                 self.ask_when_done(job, action, &sender);
             }
             TransferPanelMsg::SetWhenDone { job, change } => {
                 self.set_when_done(job, change, &sender);
             }
-            TransferPanelMsg::RemoveWhenDone(id) => {
-                let key = {
+            TransferPanelMsg::RemoveWhenDone { job: id, action } => {
+                let taken = {
                     let mut shared = self.shared.borrow_mut();
                     let Some(job) = shared.jobs.get_mut(&id) else {
                         return;
@@ -852,15 +879,23 @@ impl Component for TransferPanel {
                     if job.when_done_status.under_way() {
                         return;
                     }
-                    tracing::info!("When Done actions removed: {}", job.job.title());
-                    job.when_done = WhenDone::default();
+                    match action {
+                        WhenDoneChoice::Rename => job.when_done.rename = None,
+                        WhenDoneChoice::Permissions => job.when_done.permissions = None,
+                        WhenDoneChoice::DeleteSource => job.when_done.delete_source = false,
+                    }
+                    tracing::info!(
+                        "When Done {action:?} undone for {}; left: {:?}",
+                        job.job.title(),
+                        job.when_done
+                    );
                     job.when_done_status = WhenDoneStatus::Waiting;
-                    let key = job.pending_key.clone();
+                    let taken = (job.pending_key.clone(), job.when_done.clone());
                     refresh_job(&shared, id);
-                    key
+                    taken
                 };
-                if let Some(key) = key {
-                    self.pending.set_when_done(&key, WhenDone::default());
+                if let (Some(key), when_done) = taken {
+                    self.pending.set_when_done(&key, when_done);
                     self.save_pending();
                 }
             }
@@ -1340,14 +1375,13 @@ impl TransferPanel {
         };
         let id = self.next_id;
         self.next_id += 1;
-        self.add_job(
-            id,
-            &job,
-            None,
-            &CancelFlag::default(),
-            None,
-            WhenDone::default(),
-        );
+        // Actions waiting, to show its line highlighted and its menu's Undo entries.
+        let when_done = WhenDone {
+            permissions: Some(SavedPermissions::default()),
+            delete_source: true,
+            rename: None,
+        };
+        self.add_job(id, &job, None, &CancelFlag::default(), None, when_done);
         let plan = files
             .iter()
             .enumerate()
@@ -2857,6 +2891,8 @@ struct RowView {
     when_done: bool,
     /// The When Done entries of a job's right-click menu.
     when_done_menu: WhenDoneMenu,
+    /// A job's When Done actions waiting, for the menu's undo entries.
+    when_done_actions: WhenDone,
 }
 
 /// Show a row's current state in its widgets.
@@ -2901,6 +2937,8 @@ fn fill(widgets: &RowWidgets, shared: &Shared, key: RowKey, now: Instant) {
     widgets.part_bars.set_visible(!row.parts.is_empty());
     show_part_bars(&widgets.part_bars, &row.parts, way);
     widgets.info.set_label(&row.info);
+    // Its column is narrow: the whole text when it is cut short.
+    widgets.info.set_tooltip_if_changed(Some(&row.info));
     set_class(&widgets.info, "error", row.error);
     widgets.status.set_icon_name(row.status);
     widgets.cancel.set_visible(row.can_cancel);
@@ -2924,6 +2962,7 @@ fn fill(widgets: &RowWidgets, shared: &Shared, key: RowKey, now: Instant) {
     widgets.can_start_now.set(row.can_start_now);
     widgets.can_raise.set(row.can_raise);
     widgets.when_done_menu.set(row.when_done_menu);
+    widgets.when_done_actions.replace(row.when_done_actions);
     set_class(&widgets.line, "when-done", row.when_done);
     let complete = job.summary.as_ref().is_some_and(JobSummary::is_complete);
     set_class(&widgets.line, "finished-ok", job.flashing && complete);
@@ -3242,6 +3281,7 @@ fn job_row(job: &JobState, now: Instant) -> RowView {
                 WhenDoneStatus::Waiting | WhenDoneStatus::AskingSudo | WhenDoneStatus::Running(_)
             ),
         when_done_menu: when_done_menu(job),
+        when_done_actions: job.when_done.clone(),
     }
 }
 
@@ -3262,7 +3302,7 @@ fn when_done_menu(job: &JobState) -> WhenDoneMenu {
         rename: open && rename,
         permissions: open && permissions,
         delete_source: open && delete_source && !job.when_done.delete_source,
-        remove: open && !job.when_done.is_empty(),
+        undo: open && !job.when_done.is_empty(),
     }
 }
 
@@ -3286,18 +3326,7 @@ fn when_done_text(job: &JobState) -> Option<(String, bool)> {
         }
         WhenDoneStatus::Waiting if job.when_done.is_empty() => None,
         WhenDoneStatus::Waiting => {
-            let actions = &job.when_done;
-            let mut parts = Vec::new();
-            if actions.permissions.is_some() {
-                parts.push(tr!("when-done-part-permissions"));
-            }
-            if actions.delete_source {
-                parts.push(tr!("when-done-part-delete"));
-            }
-            if let Some(name) = &actions.rename {
-                parts.push(tr!("when-done-part-rename", name = name.clone()));
-            }
-            let mut text = tr!("when-done-line", actions = parts.join(", "));
+            let mut text = tr!("when-done-line", actions = job.when_done.describe());
             // Finished, but not every file arrived: it waits for a retry.
             if job.summary.is_some() && !job.paused {
                 text.push_str(" \u{2014} ");
@@ -3553,6 +3582,7 @@ fn item_row(job: &JobState, item: &ItemState, now: Instant) -> RowView {
                 || item.held),
         when_done: false,
         when_done_menu: WhenDoneMenu::default(),
+        when_done_actions: WhenDone::default(),
     }
 }
 
@@ -3702,85 +3732,39 @@ fn build_row() -> (gtk::Box, RowWidgets) {
     send(&retry, "retry");
     send(&remove, "dismiss");
 
-    // Right-click on a job's line: "Start now", for a job waiting, held back or paused;
-    // on a file's: "Raise Priority", for a file moving in parts.
+    // Right-click: a menu built for the line as it is now (see `row_menu`), in a popover
+    // made for it. Made afresh each time from the finished menu, GTK sizes it right at
+    // once; one kept and refilled just before opening first showed at its old size.
     let can_start_now: Rc<Cell<bool>> = Rc::default();
     let can_raise: Rc<Cell<bool>> = Rc::default();
     let when_done_menu: Rc<Cell<WhenDoneMenu>> = Rc::default();
-    let menu = gio::Menu::new();
-    let popover = gtk::PopoverMenu::from_model(Some(&menu));
-    popover.set_parent(&line);
-    popover.set_has_arrow(false);
+    let when_done_actions: Rc<RefCell<WhenDone>> = Rc::default();
     let right_click = gtk::GestureClick::builder()
         .button(gtk::gdk::BUTTON_SECONDARY)
         .build();
     {
-        let (key, can_start_now, can_raise, when_done_menu) = (
+        let (key, can_start_now, can_raise, when_done_menu, when_done_actions, line) = (
             Rc::clone(&key),
             Rc::clone(&can_start_now),
             Rc::clone(&can_raise),
             Rc::clone(&when_done_menu),
+            Rc::clone(&when_done_actions),
+            line.clone(),
         );
         right_click.connect_pressed(move |_, _, x, y| {
-            let entry = |label: &str, action: &str, job: u64, item: i64| {
-                let entry = gio::MenuItem::new(Some(label), None);
-                entry.set_action_and_target_value(
-                    Some(&format!("{ACTION_GROUP}.{action}")),
-                    Some(&(job, item).to_variant()),
-                );
-                entry
-            };
-            menu.remove_all();
-            match key.get() {
-                Some(RowKey { job, item: None }) => {
-                    if can_start_now.get() {
-                        menu.append_item(&entry(&tr!("job-start-now"), "start-now", job, -1));
-                    }
-                    // When Done: its own section, as a submenu.
-                    let offers = when_done_menu.get();
-                    if offers.any() {
-                        let when_done = gio::Menu::new();
-                        for (offered, label, action) in [
-                            (offers.rename, tr!("when-done-rename"), "when-done-rename"),
-                            (
-                                offers.permissions,
-                                tr!("when-done-permissions"),
-                                "when-done-permissions",
-                            ),
-                            (
-                                offers.delete_source,
-                                tr!("when-done-delete-source"),
-                                "when-done-delete-source",
-                            ),
-                            (offers.remove, tr!("when-done-remove"), "when-done-remove"),
-                        ] {
-                            if offered {
-                                when_done.append_item(&entry(&label, action, job, -1));
-                            }
-                        }
-                        menu.append_submenu(Some(&tr!("when-done-menu")), &when_done);
-                    }
-                }
-                Some(RowKey {
-                    job,
-                    item: Some(item),
-                }) if can_raise.get() => {
-                    let item = i64::try_from(item).unwrap_or(-1);
-                    menu.append_item(&entry(
-                        &tr!("item-raise-priority"),
-                        "raise-priority",
-                        job,
-                        item,
-                    ));
-                }
-                _ => {}
-            }
-            if menu.n_items() == 0 {
+            let Some(key) = key.get() else {
                 return;
+            };
+            let menu = row_menu(
+                key,
+                can_start_now.get(),
+                can_raise.get(),
+                when_done_menu.get(),
+                &when_done_actions.borrow(),
+            );
+            if menu.n_items() > 0 {
+                open_row_menu(&line, &menu, x, y);
             }
-            // Rounded to the pixel the menu points at.
-            popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-            popover.popup();
         });
     }
     line.add_controller(right_click);
@@ -3805,8 +3789,112 @@ fn build_row() -> (gtk::Box, RowWidgets) {
             can_start_now,
             can_raise,
             when_done_menu,
+            when_done_actions,
         },
     )
+}
+
+/// Open `menu` on a transfer line, pointing at (`x`, `y`) in it, in a popover made for
+/// it and taken off the line again once closed.
+fn open_row_menu(line: &gtk::Box, menu: &gio::Menu, x: f64, y: f64) -> gtk::PopoverMenu {
+    let popover = gtk::PopoverMenu::from_model(Some(menu));
+    popover.add_css_class("transfer-menu");
+    popover.set_has_arrow(false);
+    popover.set_parent(line);
+    // Rounded to the pixel the menu points at.
+    popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    // Taken off the line once closed, after the entry clicked has done its part.
+    popover.connect_closed(|popover| {
+        let popover = popover.clone();
+        glib::idle_add_local_once(move || popover.unparent());
+    });
+    popover.popup();
+    popover
+}
+
+/// A transfer line's right-click menu. On a job's line: Start now (for a job waiting,
+/// held back or paused), then a section "Actions when complete" with those it can
+/// take, then a section with an Undo entry for each action waiting. On a file's line:
+/// Raise Priority, for a file moving in parts or waiting for a place.
+fn row_menu(
+    key: RowKey,
+    can_start_now: bool,
+    can_raise: bool,
+    offers: WhenDoneMenu,
+    waiting: &WhenDone,
+) -> gio::Menu {
+    let entry = |label: &str, action: &str, item: i64| {
+        let entry = gio::MenuItem::new(Some(label), None);
+        entry.set_action_and_target_value(
+            Some(&format!("{ACTION_GROUP}.{action}")),
+            Some(&(key.job, item).to_variant()),
+        );
+        entry
+    };
+    let menu = gio::Menu::new();
+    match key.item {
+        None => {
+            if can_start_now {
+                let top = gio::Menu::new();
+                top.append_item(&entry(&tr!("job-start-now"), "start-now", -1));
+                menu.append_section(None, &top);
+            }
+            let actions = gio::Menu::new();
+            for (offered, label, action) in [
+                (offers.rename, tr!("when-done-rename"), "when-done-rename"),
+                (
+                    offers.permissions,
+                    tr!("when-done-permissions"),
+                    "when-done-permissions",
+                ),
+                (
+                    offers.delete_source,
+                    tr!("when-done-delete-source"),
+                    "when-done-delete-source",
+                ),
+            ] {
+                if offered {
+                    actions.append_item(&entry(&label, action, -1));
+                }
+            }
+            if actions.n_items() > 0 {
+                menu.append_section(Some(&tr!("when-done-menu")), &actions);
+            }
+            if offers.undo {
+                let undo = gio::Menu::new();
+                if let Some(name) = &waiting.rename {
+                    undo.append_item(&entry(
+                        &tr!("when-done-undo-rename", name = name.clone()),
+                        "when-done-undo-rename",
+                        -1,
+                    ));
+                }
+                if waiting.permissions.is_some() {
+                    undo.append_item(&entry(
+                        &tr!("when-done-undo-permissions"),
+                        "when-done-undo-permissions",
+                        -1,
+                    ));
+                }
+                if waiting.delete_source {
+                    undo.append_item(&entry(
+                        &tr!("when-done-undo-delete"),
+                        "when-done-undo-delete",
+                        -1,
+                    ));
+                }
+                if undo.n_items() > 0 {
+                    menu.append_section(Some(&tr!("when-done-waiting-title")), &undo);
+                }
+            }
+        }
+        Some(item) if can_raise => {
+            let item = i64::try_from(item).unwrap_or(-1);
+            menu.append_item(&entry(&tr!("item-raise-priority"), "raise-priority", item));
+        }
+        Some(_) => {}
+    }
+    menu
 }
 
 /// A small flat icon button.
@@ -3860,8 +3948,23 @@ fn register_actions(page: &gtk::Box, sender: &ComponentSender<TransferPanel>) {
             action: WhenDoneChoice::DeleteSource,
         }
     });
-    add("when-done-remove", |job, _| {
-        TransferPanelMsg::RemoveWhenDone(job)
+    add("when-done-undo-rename", |job, _| {
+        TransferPanelMsg::RemoveWhenDone {
+            job,
+            action: WhenDoneChoice::Rename,
+        }
+    });
+    add("when-done-undo-permissions", |job, _| {
+        TransferPanelMsg::RemoveWhenDone {
+            job,
+            action: WhenDoneChoice::Permissions,
+        }
+    });
+    add("when-done-undo-delete", |job, _| {
+        TransferPanelMsg::RemoveWhenDone {
+            job,
+            action: WhenDoneChoice::DeleteSource,
+        }
     });
     // Only ever sent for a file; a job's own line names no file, which nothing matches.
     add("raise-priority", |job, item| {
@@ -4134,7 +4237,7 @@ mod tests {
             rename: true,
             permissions: true,
             delete_source: true,
-            remove: false,
+            undo: false,
         };
 
         // Act and Assert: running, everything is offered.
@@ -4142,7 +4245,7 @@ mod tests {
         // With delete chosen it can be removed, and isn't offered twice.
         job.when_done.delete_source = true;
         let chosen = when_done_menu(&job);
-        assert!(chosen.remove && !chosen.delete_source);
+        assert!(chosen.undo && !chosen.delete_source);
         // Under way, nothing can change.
         job.when_done_status = WhenDoneStatus::Running(WhenDoneStep::DeleteSource);
         assert_eq!(when_done_menu(&job), WhenDoneMenu::default());
@@ -4152,7 +4255,7 @@ mod tests {
             failed: 1,
             ..JobSummary::default()
         });
-        assert!(when_done_menu(&job).remove);
+        assert!(when_done_menu(&job).undo);
         // Complete, there is nothing left to wait for.
         job.summary = Some(JobSummary::default());
         assert_eq!(when_done_menu(&job), WhenDoneMenu::default());

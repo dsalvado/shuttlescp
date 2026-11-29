@@ -9,10 +9,11 @@ becomes its release notes on GitHub.
 
 ### Added
 
-- "When Done" on a running transfer (right-click its line): rename the copy, set the
-  copies' permissions, or delete the source, once every file has arrived. The line is
-  yellow while they wait; they run in that order, wait for a retry if some files fail,
-  come back when the transfer is resumed after a restart, and can be removed.
+- "Actions when complete" on a running transfer (right-click its line): rename the copy,
+  set the copies' permissions, or delete the source, once every file has arrived. The
+  line is yellow while they wait; they run in that order, wait for a retry if some files
+  fail, and come back when the transfer is resumed after a restart (the Login dialog's
+  Unfinished tab lists them). Each can be undone from the same menu until it runs.
 
 ## [0.30.0] - 2026-11-28
 

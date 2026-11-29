@@ -317,6 +317,9 @@ pub enum AppMsg {
     /// session's Queue, to picture its part bars.
     #[cfg(debug_assertions)]
     GalleryParts,
+    /// Development aid for the UI gallery: open the made-up download's right-click menu.
+    #[cfg(debug_assertions)]
+    GalleryMenu,
     /// The number of a session's transfers running, completed or failed changed.
     TransferCounts {
         session: SessionId,
@@ -889,6 +892,7 @@ impl SimpleComponent for App {
             let sender = sender.clone();
             let (demo_sender, focus_sender) = (sender.clone(), sender.clone());
             let parts_sender = sender.clone();
+            let menu_sender = sender.clone();
             // With two servers named, the gallery also pictures a site-to-site session.
             if let Some(pair) = std::env::var_os(crate::ui_gallery::PAIR_VAR) {
                 crate::ui_gallery::connect_pair(&pair.to_string_lossy(), sender.clone());
@@ -900,6 +904,7 @@ impl SimpleComponent for App {
                 move || demo_sender.input(AppMsg::GalleryDemo),
                 move || focus_sender.input(AppMsg::GalleryFocusFirst),
                 move || parts_sender.input(AppMsg::GalleryParts),
+                move || menu_sender.input(AppMsg::GalleryMenu),
             );
         }
         // Development aid: record the user guide's clips (see `ui_clips`).
@@ -1072,6 +1077,14 @@ impl SimpleComponent for App {
                     first
                         .transfers
                         .emit(crate::transfer_panel::TransferPanelMsg::GalleryParts);
+                }
+            }
+            #[cfg(debug_assertions)]
+            AppMsg::GalleryMenu => {
+                if let Some(first) = self.sessions.first() {
+                    first
+                        .transfers
+                        .emit(crate::transfer_panel::TransferPanelMsg::GalleryMenu);
                 }
             }
             #[cfg(debug_assertions)]

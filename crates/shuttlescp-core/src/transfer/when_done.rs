@@ -51,6 +51,22 @@ impl WhenDone {
     pub fn is_empty(&self) -> bool {
         self.permissions.is_none() && !self.delete_source && self.rename.is_none()
     }
+
+    /// The actions in their order, in the interface language: "set permissions, delete
+    /// the source, rename to “Movies 2026”"; empty when none.
+    pub fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if self.permissions.is_some() {
+            parts.push(crate::tr!("when-done-part-permissions"));
+        }
+        if self.delete_source {
+            parts.push(crate::tr!("when-done-part-delete"));
+        }
+        if let Some(name) = &self.rename {
+            parts.push(crate::tr!("when-done-part-rename", name = name.clone()));
+        }
+        parts.join(", ")
+    }
 }
 
 /// Which When Done actions a transfer can take: (rename, permissions, delete the
@@ -423,5 +439,9 @@ mod tests {
         let read: WhenDone = serde_json::from_str(&saved).expect("read");
         assert_eq!(read, actions);
         assert!(!read.is_empty());
+        assert_eq!(
+            read.describe(),
+            "set permissions, delete the source, rename to “Movies 2026”"
+        );
     }
 }

@@ -1035,3 +1035,12 @@ separator.relay-divider {
 .transfer-panel .transfer-row.when-done {
     background-color: alpha(#f6d32d, 0.3);
 }
+
+/* A transfer line's right-click menu: its section headers ("Actions when complete",
+   "Waiting to run") in the amber of a line with actions waiting. */
+popover.transfer-menu .title {
+    color: #b07800;
+    font-weight: bold;
+    /* GTK dims section titles; the amber is meant to show. */
+    opacity: 1;
+}

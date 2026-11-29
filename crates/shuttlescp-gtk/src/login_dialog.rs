@@ -312,6 +312,8 @@ enum UnfinishedDetail {
     From,
     To,
     Saved,
+    /// Its actions when complete, if any.
+    Then,
 }
 
 /// A login from the Site to site or Unfinished tab, with saved passwords and keys only:
@@ -696,6 +698,10 @@ impl LoginDialog {
             }
             UnfinishedDetail::From => folder(0),
             UnfinishedDetail::To => folder(1),
+            UnfinishedDetail::Then if pending.when_done.is_empty() => {
+                tr!("login-unfinished-then-none")
+            }
+            UnfinishedDetail::Then => pending.when_done.describe(),
             UnfinishedDetail::Saved => pending.saved_at.map_or_else(
                 || tr!("login-unfinished-saved-unknown"),
                 |seconds| format_modified(UNIX_EPOCH + Duration::from_secs(seconds)),
@@ -2146,6 +2152,20 @@ impl Component for LoginDialog {
                                     set_hexpand: true,
                                     #[watch]
                                     set_label: &model.unfinished_detail(UnfinishedDetail::Saved),
+                                },
+                                attach[0, 4, 1, 1] = &gtk::Label {
+                                    set_label: &tr!("login-detail-then"),
+                                    set_xalign: 0.0,
+                                    add_css_class: "dim-label",
+                                },
+                                attach[1, 4, 1, 1] = &gtk::Label {
+                                    set_xalign: 0.0,
+                                    set_hexpand: true,
+                                    set_ellipsize: gtk::pango::EllipsizeMode::End,
+                                    #[watch]
+                                    set_label: &model.unfinished_detail(UnfinishedDetail::Then),
+                                    #[watch]
+                                    set_tooltip_text: Some(&model.unfinished_detail(UnfinishedDetail::Then)),
                                 },
                             },
                             gtk::Box {

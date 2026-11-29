@@ -427,6 +427,7 @@ login-unfinished-tab = Inachevés
 login-unfinished-tab-count = Inachevés ({ $count })
 login-unfinished-one-site = Cochez les transferts d'un seul site (ou d'une seule paire de sites) à la fois.
 login-unfinished-site-gone = Son site a été supprimé, il ne peut donc pas être repris. Abandonner l'oublie (supprimez les fichiers partiels à la main).
+login-unfinished-then-none = —
 login-unfinished-folder = { $folder } ({ $place })
 login-unfinished-what =
     { $kind ->
@@ -484,6 +485,7 @@ login-detail-transfer = Transfert :
 login-detail-from = De :
 login-detail-to = Vers :
 login-detail-saved = Enregistré :
+login-detail-then = Une fois terminé :
 login-discard-tooltip = Se connecter, supprimer les fichiers partiels des transferts cochés et les oublier
 login-resume-tooltip = Se connecter et continuer les transferts cochés là où ils se sont arrêtés
 login-show-at-startup = Afficher au démarrage
@@ -772,16 +774,15 @@ settings-error-invalid = paramètres non valides dans { $path } : { $reason }
 folder-error-into-itself = un dossier ne peut pas aller dans lui-même
 folder-error-exists = il existe déjà un dossier « { $folder } »
 
-## When Done: actions on a transfer's copies once every file has arrived.
+## Actions when complete ("When Done" in the code): on a transfer's copies once every file has arrived.
 when-done-not-all = { $count ->
         [one] 1 élément n’a pas été traité
        *[other] { $count } éléments n’ont pas été traités
     }
-when-done-menu = Une fois terminé
+when-done-menu = Actions une fois terminé
 when-done-rename = Renommer…
 when-done-permissions = Changer les permissions…
 when-done-delete-source = Supprimer la source…
-when-done-remove = Retirer les actions de fin
 when-done-rename-title = Renommer une fois terminé
 when-done-rename-prompt = Nouveau nom pour { $name } une fois tous les fichiers arrivés :
 when-done-set = Définir
@@ -800,3 +801,7 @@ when-done-asking-sudo = Une fois terminé : en attente du mot de passe sudo
 when-done-finished = Une fois terminé : fait
 when-done-no-password = aucun mot de passe sudo n’a été donné
 when-done-failed = Échec de l’action de fin : { $reason }
+when-done-undo-rename = Annuler : renommer en « { $name } »
+when-done-undo-permissions = Annuler : changer les permissions
+when-done-undo-delete = Annuler : supprimer la source
+when-done-waiting-title = En attente

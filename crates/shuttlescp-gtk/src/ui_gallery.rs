@@ -52,6 +52,7 @@ type Step = (&'static str, Box<dyn Fn(&gtk::Window)>);
 /// * `open_sessions` - Opens a second session tab, with the first one busy
 /// * `focus_first` - Brings the first session tab forward again
 /// * `show_parts` - Adds a made-up download in parts to the first session's Queue
+/// * `show_menu` - Opens that download's right-click menu
 pub fn run(
     main: &gtk::ApplicationWindow,
     dir: PathBuf,
@@ -59,6 +60,7 @@ pub fn run(
     open_sessions: impl Fn() + 'static,
     focus_first: impl Fn() + 'static,
     show_parts: impl Fn() + 'static,
+    show_menu: impl Fn() + 'static,
 ) {
     if let Err(error) = std::fs::create_dir_all(&dir) {
         tracing::error!("UI gallery: cannot create {}: {error}", dir.display());
@@ -81,6 +83,8 @@ pub fn run(
         ("sessions", Box::new(move |_| open_sessions())),
         ("sessions-first", Box::new(move |_| focus_first())),
         ("transfers-in-parts", Box::new(move |_| show_parts())),
+        // Its right-click menu: Actions when complete, and Undo for those waiting.
+        ("transfer-menu", Box::new(move |_| show_menu())),
         // The status bar's Files panel: the files limit and the two speed limits.
         (
             "transfer-limits",
@@ -293,6 +297,13 @@ pub fn run(
             if name.starts_with("menu") {
                 // A menu is its own surface: picture it, then close it.
                 if let Some(menu) = theme_menu(&main) {
+                    save_png(menu.upcast_ref(), &path);
+                    menu.popdown();
+                }
+            } else if *name == "transfer-menu" {
+                if let Some(menu) =
+                    widget_with_class::<gtk::PopoverMenu>(main.upcast_ref(), "transfer-menu")
+                {
                     save_png(menu.upcast_ref(), &path);
                     menu.popdown();
                 }

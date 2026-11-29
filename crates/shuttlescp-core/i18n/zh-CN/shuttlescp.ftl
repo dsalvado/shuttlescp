@@ -385,6 +385,7 @@ login-unfinished-tab = 未完成
 login-unfinished-tab-count = 未完成（{ $count }）
 login-unfinished-one-site = 一次只勾选一个站点（或一对站点）的传输。
 login-unfinished-site-gone = 它的站点已被删除，因此无法继续。“放弃”会不再记录它（请手动删除部分文件）。
+login-unfinished-then-none = —
 login-unfinished-folder = { $folder }（{ $place }）
 login-unfinished-what =
     { $kind ->
@@ -442,6 +443,7 @@ login-detail-transfer = 传输：
 login-detail-from = 从：
 login-detail-to = 到：
 login-detail-saved = 保存于：
+login-detail-then = 完成后：
 login-discard-tooltip = 登录，删除所勾选传输的部分文件，并不再记录它们
 login-resume-tooltip = 登录，并从停止处继续所勾选的传输
 login-show-at-startup = 启动时显示
@@ -704,13 +706,12 @@ settings-error-invalid = { $path } 中的设置无效：{ $reason }
 folder-error-into-itself = 文件夹不能放入其自身
 folder-error-exists = 已有名为“{ $folder }”的文件夹
 
-## When Done: actions on a transfer's copies once every file has arrived.
+## Actions when complete ("When Done" in the code): on a transfer's copies once every file has arrived.
 when-done-not-all = { $count } 项未完成
-when-done-menu = 完成后
+when-done-menu = 完成后的操作
 when-done-rename = 重命名…
 when-done-permissions = 设置权限…
 when-done-delete-source = 删除源…
-when-done-remove = 移除完成后的操作
 when-done-rename-title = 完成后重命名
 when-done-rename-prompt = 所有文件到达后，{ $name } 的新名称：
 when-done-set = 设置
@@ -729,3 +730,7 @@ when-done-asking-sudo = 完成后：等待 sudo 密码
 when-done-finished = 完成后：已完成
 when-done-no-password = 未提供 sudo 密码
 when-done-failed = 完成后操作失败：{ $reason }
+when-done-undo-rename = 撤销：重命名为“{ $name }”
+when-done-undo-permissions = 撤销：设置权限
+when-done-undo-delete = 撤销：删除源
+when-done-waiting-title = 等待执行

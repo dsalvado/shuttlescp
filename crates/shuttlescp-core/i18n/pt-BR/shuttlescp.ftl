@@ -427,6 +427,7 @@ login-unfinished-tab = Inacabadas
 login-unfinished-tab-count = Inacabadas ({ $count })
 login-unfinished-one-site = Marque transferências de um só site (ou de um só par de sites) por vez.
 login-unfinished-site-gone = O site dela foi excluído, então ela não pode ser retomada. Descartar a esquece (exclua os arquivos parciais manualmente).
+login-unfinished-then-none = —
 login-unfinished-folder = { $folder } ({ $place })
 login-unfinished-what =
     { $kind ->
@@ -484,6 +485,7 @@ login-detail-transfer = Transferência:
 login-detail-from = De:
 login-detail-to = Para:
 login-detail-saved = Salva:
+login-detail-then = Ao concluir:
 login-discard-tooltip = Entrar, excluir os arquivos parciais das transferências marcadas e esquecê-las
 login-resume-tooltip = Entrar e continuar as transferências marcadas de onde pararam
 login-show-at-startup = Mostrar ao iniciar
@@ -772,16 +774,15 @@ settings-error-invalid = configurações inválidas em { $path }: { $reason }
 folder-error-into-itself = uma pasta não pode ir para dentro de si mesma
 folder-error-exists = já existe uma pasta "{ $folder }"
 
-## When Done: actions on a transfer's copies once every file has arrived.
+## Actions when complete ("When Done" in the code): on a transfer's copies once every file has arrived.
 when-done-not-all = { $count ->
         [one] 1 item não foi concluído
        *[other] { $count } itens não foram concluídos
     }
-when-done-menu = Ao concluir
+when-done-menu = Ações ao concluir
 when-done-rename = Renomear…
 when-done-permissions = Alterar permissões…
 when-done-delete-source = Excluir a origem…
-when-done-remove = Remover as ações ao concluir
 when-done-rename-title = Renomear ao concluir
 when-done-rename-prompt = Novo nome para { $name } quando todos os arquivos tiverem chegado:
 when-done-set = Definir
@@ -800,3 +801,7 @@ when-done-asking-sudo = Ao concluir: aguardando a senha do sudo
 when-done-finished = Ao concluir: feito
 when-done-no-password = nenhuma senha do sudo foi informada
 when-done-failed = Ao concluir falhou: { $reason }
+when-done-undo-rename = Desfazer: renomear para “{ $name }”
+when-done-undo-permissions = Desfazer: alterar permissões
+when-done-undo-delete = Desfazer: excluir a origem
+when-done-waiting-title = Aguardando
