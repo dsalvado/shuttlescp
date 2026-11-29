@@ -20,6 +20,11 @@ becomes its release notes on GitHub.
   file in parts) no longer waits for one of them to finish: two connections are always
   kept for listings and other commands.
 
+### Security
+
+- `curve25519-dalek` (used by SSH) updated to 5.1.0 for RUSTSEC-2026-0620, a
+  miscalculation in its AVX-512 code. ShuttleSCP's builds do not use that code.
+
 ## [0.31.0] - 2026-11-29
 
 ### Added
