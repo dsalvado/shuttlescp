@@ -7,6 +7,8 @@ becomes its release notes on GitHub.
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-11-29
+
 ### Added
 
 - "Actions when complete" on a running transfer (right-click its line): rename the copy,
@@ -747,7 +749,8 @@ The first public release: a public beta. Feedback and bug reports are welcome on
 - Update checks (Help › Check for Updates, and daily at startup, which can be turned
   off). Updates are installed only when signed with the ShuttleSCP release key.
 
-[Unreleased]: https://github.com/dsalvado/shuttlescp/compare/v0.30.0...HEAD
+[Unreleased]: https://github.com/dsalvado/shuttlescp/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/dsalvado/shuttlescp/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/dsalvado/shuttlescp/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/dsalvado/shuttlescp/compare/v0.28.1...v0.29.0
 [0.28.1]: https://github.com/dsalvado/shuttlescp/compare/v0.28.0...v0.28.1
