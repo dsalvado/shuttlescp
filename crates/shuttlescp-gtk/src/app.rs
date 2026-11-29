@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use relm4::actions::{ActionGroupName, ActionName, RelmAction, RelmActionGroup};
 use relm4::gtk::prelude::*;
@@ -14,15 +15,19 @@ use relm4::gtk::{gio, glib};
 use relm4::prelude::*;
 
 use shuttlescp_core::config::{
-    Config, DEFAULT_TRANSFER_LIMIT, MAX_TRANSFER_LIMIT, ThemeChoice, WindowSize,
+    Config, DEFAULT_SPEED_LIMIT_KIB, DEFAULT_TRANSFER_LIMIT, MAX_SPEED_LIMIT_KIB,
+    MAX_TRANSFER_LIMIT, MIN_SPEED_LIMIT_KIB, ThemeChoice, WindowSize,
 };
+use shuttlescp_core::format::format_size;
 use shuttlescp_core::local_fs;
 use shuttlescp_core::logging::{LogLevel, Logger};
 use shuttlescp_core::path::{RemotePath, SidePath};
 use shuttlescp_core::pending::PendingTransfers;
 use shuttlescp_core::remote::Remote;
 use shuttlescp_core::sites::{Site, SiteBook};
-use shuttlescp_core::transfer::{FilePlaces, Job, JobKind, Side, Verify};
+use shuttlescp_core::transfer::{
+    Bandwidth, Direction, FilePlaces, Job, JobKind, Side, SpeedWatch, Speeds, Verify,
+};
 use shuttlescp_core::update::{self, Manifest};
 
 use crate::build_info::show_about;
@@ -344,6 +349,17 @@ pub enum AppMsg {
         /// Most transfers at once when limited.
         number: u32,
     },
+    /// The user set the limit on how fast files download or upload.
+    SetSpeedLimit {
+        /// Downloads or uploads.
+        direction: Direction,
+        /// Whether they are limited at all.
+        limited: bool,
+        /// Most KiB a second when limited.
+        kib: u32,
+    },
+    /// The speeds each way were measured again (about once a second), and they changed.
+    SpeedsMeasured(Speeds),
     /// Quit, after giving up the unfinished transfers and deleting their partial files.
     QuitDiscarding(&'static str),
     /// Look for a newer release: asked for (Help > Check for Updates) or automatic.
@@ -399,6 +415,13 @@ pub struct App {
     pending: Rc<PendingStore>,
     /// The limit on transfers running at once, shared by every session's transfer lists.
     transfer_limit: Arc<FilePlaces>,
+    /// The speed limits for downloads and uploads, shared by every session's transfer
+    /// lists, which also count the bytes moved in them.
+    bandwidth: Arc<Bandwidth>,
+    /// The speeds each way now and the fastest seen, for the status bar.
+    speeds: Speeds,
+    /// The transfer limit panel's "Fastest seen" lines: downloads, uploads.
+    fastest_labels: [gtk::Label; 2],
     /// How the Preferences say copies are checked, shared by every session's transfer
     /// lists (which apply each site's choice on top).
     verify: Rc<Cell<Verify>>,
@@ -669,6 +692,20 @@ impl SimpleComponent for App {
         // and the Login dialog, which lists them.
         let pending = PendingStore::load(PendingTransfers::default_path());
         let transfer_limit = FilePlaces::new(config.transfer_limit());
+        let bandwidth = Arc::new(Bandwidth::new());
+        for direction in [Direction::Down, Direction::Up] {
+            bandwidth.set_limit(direction, config.speed_limit(direction));
+        }
+        let (fastest_down, fastest_up) = config.fastest_speeds();
+        let speeds = Speeds {
+            fastest_down,
+            fastest_up,
+            ..Speeds::default()
+        };
+        let fastest_labels = [
+            gtk::Label::new(Some(&fastest_text(fastest_down))),
+            gtk::Label::new(Some(&fastest_text(fastest_up))),
+        ];
         let verify = Rc::new(Cell::new(config.verify()));
         let ui_language = config.language().to_owned();
         let mut model = Self {
@@ -677,6 +714,9 @@ impl SimpleComponent for App {
             session_notebook: session_notebook.clone(),
             pending: Rc::clone(&pending),
             transfer_limit,
+            bandwidth,
+            speeds,
+            fastest_labels,
             verify,
             ui_language,
             host: computer_name(),
@@ -751,25 +791,34 @@ impl SimpleComponent for App {
                 .add_controller(click);
         }
         model.add_session(start_dir, window_size.width / 2, None, &sender);
-        // The status bar's counts change as files start and end, on the copy engine's
-        // threads: looked at once a second, and the bar redrawn when they changed.
+        // The status bar's counts change as files start and end, and the bytes moved
+        // as they copy, on the copy engine's threads: looked at once a second, and the
+        // bar redrawn when they changed.
         {
-            let (places, sender) = (Arc::clone(&model.transfer_limit), sender.clone());
+            let (places, bandwidth, sender) = (
+                Arc::clone(&model.transfer_limit),
+                Arc::clone(&model.bandwidth),
+                sender.clone(),
+            );
             let mut shown = places.counts();
+            let mut watch =
+                SpeedWatch::remembering(model.speeds.fastest_down, model.speeds.fastest_up);
+            let mut shown_speeds = model.speeds;
             glib::timeout_add_seconds_local(1, move || {
                 let now = places.counts();
                 if now != shown {
                     shown = now;
                     let _ = sender.input_sender().send(AppMsg::TransferLimitChanged);
                 }
+                let speeds = watch.sample(bandwidth.moved(), Instant::now());
+                if speeds != shown_speeds {
+                    shown_speeds = speeds;
+                    let _ = sender.input_sender().send(AppMsg::SpeedsMeasured(speeds));
+                }
                 glib::ControlFlow::Continue
             });
         }
-        let limit_popover = transfer_limit_popover(
-            model.config.transfer_limit().is_some(),
-            model.config.transfer_limit_number(),
-            &sender,
-        );
+        let limit_popover = transfer_limit_popover(&model.config, &model.fastest_labels, &sender);
         // `#[local_ref]` in the view takes a reference.
         let session_notebook = &session_notebook;
         let widgets = view_output!();
@@ -1111,6 +1160,35 @@ impl SimpleComponent for App {
                 self.save_config();
                 self.transfer_limit.set_limit(limit);
             }
+            AppMsg::SetSpeedLimit {
+                direction,
+                limited,
+                kib,
+            } => {
+                if limited == self.config.speed_limit(direction).is_some()
+                    && kib == self.config.speed_limit_kib(direction)
+                {
+                    return;
+                }
+                self.config.set_speed_limit(direction, limited, kib);
+                let limit = self.config.speed_limit(direction);
+                match limit {
+                    Some(limit) => tracing::info!("{direction:?} speed limited to {limit} B/s"),
+                    None => tracing::info!("{direction:?} speed not limited"),
+                }
+                self.save_config();
+                self.bandwidth.set_limit(direction, limit);
+            }
+            AppMsg::SpeedsMeasured(speeds) => {
+                // The fastest is kept in memory here; written to disk in `shutdown`.
+                if (speeds.fastest_down, speeds.fastest_up) != self.config.fastest_speeds() {
+                    self.config
+                        .set_fastest_speeds(speeds.fastest_down, speeds.fastest_up);
+                    self.fastest_labels[0].set_label(&fastest_text(speeds.fastest_down));
+                    self.fastest_labels[1].set_label(&fastest_text(speeds.fastest_up));
+                }
+                self.speeds = speeds;
+            }
             AppMsg::HideFinishedFiles(hide) => {
                 tracing::info!("hide finished files: {hide}");
                 self.config.set_hide_finished_files(hide);
@@ -1368,6 +1446,7 @@ impl App {
             last_dir_on_disk: self.config.last_dir_on_disk().clone(),
             pending: Rc::clone(&self.pending),
             transfer_limit: Arc::clone(&self.transfer_limit),
+            bandwidth: Arc::clone(&self.bandwidth),
             verify: Rc::clone(&self.verify),
             split_position,
             hide_finished: self.config.hide_finished_files(),
@@ -1595,6 +1674,16 @@ impl App {
         if waiting > 0 {
             text.push_str(" \u{b7} ");
             text.push_str(&tr!("status-transfers-waiting", count = waiting));
+        }
+        // The speed each way, while files move that way.
+        let Speeds { down, up, .. } = self.speeds;
+        if down > 0 {
+            text.push_str(" \u{b7} ");
+            text.push_str(&tr!("status-speed-down", speed = speed_text(down)));
+        }
+        if up > 0 {
+            text.push_str(" \u{b7} ");
+            text.push_str(&tr!("status-speed-up", speed = speed_text(up)));
         }
         text
     }
@@ -2265,27 +2354,49 @@ fn quit_on_signals(sender: &ComponentSender<App>) {
     }
 }
 
-/// The transfer limit's panel, opened from the status bar: no limit, or at most a
-/// number of transfers at once. Every change is sent as [`AppMsg::SetTransferLimit`].
+/// A speed in the interface language, "2.6 MiB/s".
+fn speed_text(bytes_per_second: u64) -> String {
+    tr!("progress-speed", size = format_size(bytes_per_second))
+}
+
+/// The transfer limit panel's line on the fastest speed seen one way.
+fn fastest_text(bytes_per_second: u64) -> String {
+    if bytes_per_second == 0 {
+        tr!("limit-fastest-none")
+    } else {
+        tr!("limit-fastest", speed = speed_text(bytes_per_second))
+    }
+}
+
+/// One limit's choice in the transfer limit's panel: "Unlimited", or "At most" a number
+/// (with its unit after it, if any). Every change is given to `send` as (limited, the
+/// number).
 ///
 /// # Arguments
 ///
-/// * `limited` - Whether transfers are limited now
+/// * `limited` - Whether the limit is on now
 /// * `number` - The limit's number
-/// * `sender` - Receives the changes
-fn transfer_limit_popover(
+/// * `range` - Its lowest and highest numbers, and the step of the arrows
+/// * `digits` - Decimal places shown
+/// * `unit` - Shown after the number, like "MiB/s"
+/// * `send` - Receives the changes
+fn limit_choice(
     limited: bool,
-    number: u32,
-    sender: &ComponentSender<App>,
-) -> gtk::Popover {
+    number: f64,
+    range: (f64, f64, f64),
+    digits: u32,
+    unit: Option<&str>,
+    send: impl Fn(bool, f64) + 'static,
+) -> gtk::Box {
     let unlimited = gtk::CheckButton::with_label(&tr!("limit-unlimited"));
     let at_most = gtk::CheckButton::with_label(&tr!("limit-at-most"));
     // In one group, the two are radio buttons: picking one clears the other.
     at_most.set_group(Some(&unlimited));
-    let number_field = gtk::SpinButton::with_range(1.0, f64::from(MAX_TRANSFER_LIMIT), 1.0);
-    number_field.set_digits(0);
-    number_field.set_width_chars(2);
-    number_field.set_value(f64::from(number));
+    let (lowest, highest, step) = range;
+    let number_field = gtk::SpinButton::with_range(lowest, highest, step);
+    number_field.set_digits(digits);
+    number_field.set_width_chars(if digits == 0 { 2 } else { 6 });
+    number_field.set_value(number);
     if limited {
         at_most.set_active(true);
     } else {
@@ -2295,21 +2406,13 @@ fn transfer_limit_popover(
     // Read the choice from the widgets and send it. Weak references: the widgets own
     // the signal handlers that hold this, so strong ones would keep each other alive.
     let send = {
-        let (at_most, number_field, sender) = (
-            at_most.downgrade(),
-            number_field.downgrade(),
-            sender.clone(),
-        );
+        let (at_most, number_field) = (at_most.downgrade(), number_field.downgrade());
         Rc::new(move || {
             let (Some(at_most), Some(number_field)) = (at_most.upgrade(), number_field.upgrade())
             else {
                 return;
             };
-            sender.input(AppMsg::SetTransferLimit {
-                limited: at_most.is_active(),
-                number: u32::try_from(number_field.value_as_int())
-                    .unwrap_or(DEFAULT_TRANSFER_LIMIT),
-            });
+            send(at_most.is_active(), number_field.value());
         })
     };
     for button in [&unlimited, &at_most] {
@@ -2331,27 +2434,112 @@ fn transfer_limit_popover(
             }
         });
     }
-
-    let title = gtk::Label::new(Some(&tr!("limit-title")));
-    title.set_xalign(0.0);
-    title.add_css_class("heading");
     let limited_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     limited_row.append(&at_most);
     limited_row.append(&number_field);
+    if let Some(unit) = unit {
+        limited_row.append(&gtk::Label::new(Some(unit)));
+    }
+    let choice = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    choice.append(&unlimited);
+    choice.append(&limited_row);
+    choice
+}
+
+/// The transfer limit's panel, opened from the status bar: the most files copied at
+/// once, then the most speed downloading and uploading, each unlimited or at most a
+/// number, with the fastest speed seen under each. Every change is sent as
+/// [`AppMsg::SetTransferLimit`] or [`AppMsg::SetSpeedLimit`].
+///
+/// # Arguments
+///
+/// * `config` - The limits now
+/// * `fastest` - The "Fastest seen" lines, downloads then uploads (kept up to date by
+///   the app)
+/// * `sender` - Receives the changes
+fn transfer_limit_popover(
+    config: &Config,
+    fastest: &[gtk::Label; 2],
+    sender: &ComponentSender<App>,
+) -> gtk::Popover {
+    let heading = |text: &str| {
+        let label = gtk::Label::new(Some(text));
+        label.set_xalign(0.0);
+        label.add_css_class("heading");
+        label
+    };
+    let hint = |text: &str| {
+        let label = gtk::Label::new(Some(text));
+        label.set_xalign(0.0);
+        label.set_wrap(true);
+        label.set_max_width_chars(32);
+        label.add_css_class("dim-label");
+        label
+    };
     let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
     content.set_margin_top(4);
     content.set_margin_bottom(4);
     content.set_margin_start(4);
     content.set_margin_end(4);
-    content.append(&title);
-    content.append(&unlimited);
-    content.append(&limited_row);
-    let hint = gtk::Label::new(Some(&tr!("limit-hint")));
-    hint.set_xalign(0.0);
-    hint.set_wrap(true);
-    hint.set_max_width_chars(32);
-    hint.add_css_class("dim-label");
-    content.append(&hint);
+
+    content.append(&heading(&tr!("limit-title")));
+    let files = {
+        let sender = sender.clone();
+        limit_choice(
+            config.transfer_limit().is_some(),
+            f64::from(config.transfer_limit_number()),
+            (1.0, f64::from(MAX_TRANSFER_LIMIT), 1.0),
+            0,
+            None,
+            move |limited, number| {
+                sender.input(AppMsg::SetTransferLimit {
+                    limited,
+                    // A whole number within the field's range.
+                    number: u32::try_from(number.round() as i64).unwrap_or(DEFAULT_TRANSFER_LIMIT),
+                });
+            },
+        )
+    };
+    content.append(&files);
+    content.append(&hint(&tr!("limit-hint")));
+
+    // The speeds, in MiB a second with one decimal; saved in KiB a second.
+    let unit = tr!("limit-speed-unit");
+    for ((direction, title), fastest) in [
+        (Direction::Down, tr!("limit-download-title")),
+        (Direction::Up, tr!("limit-upload-title")),
+    ]
+    .into_iter()
+    .zip(fastest)
+    {
+        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        content.append(&heading(&title));
+        let sender = sender.clone();
+        let choice = limit_choice(
+            config.speed_limit(direction).is_some(),
+            f64::from(config.speed_limit_kib(direction)) / 1024.0,
+            (
+                f64::from(MIN_SPEED_LIMIT_KIB) / 1024.0,
+                f64::from(MAX_SPEED_LIMIT_KIB) / 1024.0,
+                0.5,
+            ),
+            1,
+            Some(&unit),
+            move |limited, mib| {
+                sender.input(AppMsg::SetSpeedLimit {
+                    direction,
+                    limited,
+                    kib: u32::try_from((mib * 1024.0).round() as i64)
+                        .unwrap_or(DEFAULT_SPEED_LIMIT_KIB),
+                });
+            },
+        );
+        content.append(&choice);
+        fastest.set_xalign(0.0);
+        fastest.add_css_class("dim-label");
+        content.append(fastest);
+    }
+    content.append(&hint(&tr!("limit-speed-hint")));
     gtk::Popover::builder().child(&content).build()
 }
 

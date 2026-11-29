@@ -26,8 +26,8 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use shuttlescp_core::transfer::{
-    Bandwidth, CancelFlag, Direction, FilePlaces, ItemOutcome, Job, JobKind, JobSummary, Side, SplitRecords,
-    TransferEvent, Verification, Verify, run,
+    Bandwidth, CancelFlag, Direction, FilePlaces, ItemOutcome, Job, JobKind, JobSummary, Side,
+    SplitRecords, TransferEvent, Verification, Verify, run,
 };
 
 /// A test server, from `SHUTTLESCP_TEST_SFTP` or `SHUTTLESCP_TEST_FTP`.
@@ -2041,9 +2041,18 @@ async fn speed_limits_slow_uploads_and_downloads_apart() {
     // every byte counted, and the copy whole.
     assert!(up.is_complete(), "upload: {up:?}");
     assert!(got.is_complete(), "download: {got:?}");
-    assert!(up_took >= Duration::from_millis(1900), "upload took {up_took:?}");
-    assert!(down_took >= Duration::from_millis(3900), "download took {down_took:?}");
-    assert!(down_took < Duration::from_secs(8), "download took {down_took:?}");
+    assert!(
+        up_took >= Duration::from_millis(1900),
+        "upload took {up_took:?}"
+    );
+    assert!(
+        down_took >= Duration::from_millis(3900),
+        "download took {down_took:?}"
+    );
+    assert!(
+        down_took < Duration::from_secs(8),
+        "download took {down_took:?}"
+    );
     // The check after copying may read the file again on the server; that isn't
     // a transfer, so nothing more than the file is counted.
     assert_eq!(bandwidth.moved(), (4 * MIB, 4 * MIB));

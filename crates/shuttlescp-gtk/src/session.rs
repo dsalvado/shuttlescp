@@ -27,7 +27,7 @@ use shuttlescp_core::listing_cache::ListingCache;
 use shuttlescp_core::path::{RemotePath, SidePath};
 use shuttlescp_core::remote::Remote;
 use shuttlescp_core::sites::{Site, SiteVerify};
-use shuttlescp_core::transfer::{FilePlaces, Job, PartsHost, Side, Verify};
+use shuttlescp_core::transfer::{Bandwidth, FilePlaces, Job, PartsHost, Side, Verify};
 
 use crate::app::{App, AppMsg, not_connected};
 use crate::file_pane::{FilePane, FilePaneInit, FilePaneMsg, FilePaneOutput, Peer};
@@ -142,6 +142,8 @@ pub struct SessionInit<'a> {
     pub pending: Rc<PendingStore>,
     /// The limit on transfers running at once, shared by every session.
     pub transfer_limit: Arc<FilePlaces>,
+    /// The speed limits for downloads and uploads, shared by every session.
+    pub bandwidth: Arc<Bandwidth>,
     /// How the Preferences say copies are checked, shared by every session.
     pub verify: Rc<Cell<Verify>>,
     /// Initial position of the left/right divider, in pixels.
@@ -165,6 +167,7 @@ impl Session {
             last_dir_on_disk,
             pending,
             transfer_limit,
+            bandwidth,
             verify,
             split_position,
             hide_finished,
@@ -234,6 +237,7 @@ impl Session {
         let transfers = TransferPanel::builder()
             .launch(TransferPanelInit {
                 places: transfer_limit,
+                bandwidth,
                 verify,
                 pending,
                 hide_finished,

@@ -81,6 +81,17 @@ pub fn run(
         ("sessions", Box::new(move |_| open_sessions())),
         ("sessions-first", Box::new(move |_| focus_first())),
         ("transfers-in-parts", Box::new(move |_| show_parts())),
+        // The status bar's Files panel: the files limit and the two speed limits.
+        (
+            "transfer-limits",
+            Box::new(|window| {
+                if let Some(button) =
+                    widget_with_class::<gtk::MenuButton>(window.upcast_ref(), "transfer-limit")
+                {
+                    button.popup();
+                }
+            }),
+        ),
         // Shows whatever tab is in front: the site-to-site one, if `PAIR_VAR` opened one
         // (it comes forward once both servers are connected).
         (
@@ -284,6 +295,15 @@ pub fn run(
                 if let Some(menu) = theme_menu(&main) {
                     save_png(menu.upcast_ref(), &path);
                     menu.popdown();
+                }
+            } else if *name == "transfer-limits" {
+                // So is the status bar's panel.
+                if let Some(panel) =
+                    widget_with_class::<gtk::MenuButton>(main.upcast_ref(), "transfer-limit")
+                        .and_then(|button| button.popover())
+                {
+                    save_png(panel.upcast_ref(), &path);
+                    panel.popdown();
                 }
             } else {
                 let window = if name.starts_with("main") || name.starts_with("sessions") {
@@ -586,3 +606,21 @@ const SERVER_OFFERS: crate::permissions_dialog::Offers = crate::permissions_dial
     owners: true,
     sudo: true,
 };
+
+/// The first widget of type `T` with the CSS class `class` in `root`'s tree, searched
+/// depth first.
+fn widget_with_class<T: IsA<gtk::Widget>>(root: &gtk::Widget, class: &str) -> Option<T> {
+    if root.has_css_class(class)
+        && let Some(found) = root.clone().downcast::<T>().ok()
+    {
+        return Some(found);
+    }
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if let Some(found) = widget_with_class(&widget, class) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
