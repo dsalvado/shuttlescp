@@ -808,13 +808,20 @@ impl SimpleComponent for App {
             let mut watch =
                 SpeedWatch::remembering(model.speeds.fastest_down, model.speeds.fastest_up);
             let mut shown_speeds = model.speeds;
+            // The counts at the start of the minute, for the log's speed line.
+            let mut minute = (Instant::now(), bandwidth.moved());
             glib::timeout_add_seconds_local(1, move || {
                 let now = places.counts();
                 if now != shown {
                     shown = now;
                     let _ = sender.input_sender().send(AppMsg::TransferLimitChanged);
                 }
-                let speeds = watch.sample(bandwidth.moved(), Instant::now());
+                let (now, moved) = (Instant::now(), bandwidth.moved());
+                if now.duration_since(minute.0) >= SPEED_LOG_INTERVAL {
+                    log_minute_speed(&bandwidth, minute, (now, moved));
+                    minute = (now, moved);
+                }
+                let speeds = watch.sample(moved, now);
                 if speeds != shown_speeds {
                     shown_speeds = speeds;
                     let _ = sender.input_sender().send(AppMsg::SpeedsMeasured(speeds));
@@ -2380,6 +2387,44 @@ fn quit_on_signals(sender: &ComponentSender<App>) {
 
 /// Bytes in a MiB, for the log's speeds.
 const MIB_F64: f64 = 1024.0 * 1024.0;
+
+/// How often the log notes the speed each way while files move.
+const SPEED_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Log the average speed each way since `from`, with the limits now, if anything moved:
+/// "speed over the last minute: ↓ 2.0 MiB/s (limit 2.0 MiB/s), ↑ 0.0 MiB/s".
+///
+/// # Arguments
+///
+/// * `bandwidth` - The limits
+/// * `from` - When the period started, and the bytes moved by then (down, up)
+/// * `to` - The same now
+fn log_minute_speed(bandwidth: &Bandwidth, from: (Instant, (u64, u64)), to: (Instant, (u64, u64))) {
+    let ((start, before), (end, after)) = (from, to);
+    let bytes = (
+        after.0.saturating_sub(before.0),
+        after.1.saturating_sub(before.1),
+    );
+    let seconds = end.duration_since(start).as_secs_f64();
+    if bytes == (0, 0) || seconds <= 0.0 {
+        return;
+    }
+    let way = |arrow: &str, bytes: u64, direction: Direction| {
+        let speed = bytes as f64 / seconds / MIB_F64;
+        match bandwidth.limit(direction) {
+            Some(limit) => format!(
+                "{arrow} {speed:.1} MiB/s (limit {:.1} MiB/s)",
+                limit as f64 / MIB_F64
+            ),
+            None => format!("{arrow} {speed:.1} MiB/s"),
+        }
+    };
+    tracing::debug!(
+        "speed over the last minute: {}, {}",
+        way("\u{2193}", bytes.0, Direction::Down),
+        way("\u{2191}", bytes.1, Direction::Up)
+    );
+}
 
 /// A speed in the interface language, "2.6 MiB/s".
 fn speed_text(bytes_per_second: u64) -> String {
