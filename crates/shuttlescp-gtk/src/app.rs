@@ -422,6 +422,9 @@ pub struct App {
     speeds: Speeds,
     /// The transfer limit panel's "Fastest seen" lines: downloads, uploads.
     fastest_labels: [gtk::Label; 2],
+    /// The fastest speeds last written to the log (downloads, uploads), so only clear
+    /// rises are logged.
+    fastest_logged: (u64, u64),
     /// How the Preferences say copies are checked, shared by every session's transfer
     /// lists (which apply each site's choice on top).
     verify: Rc<Cell<Verify>>,
@@ -717,6 +720,7 @@ impl SimpleComponent for App {
             bandwidth,
             speeds,
             fastest_labels,
+            fastest_logged: (fastest_down, fastest_up),
             verify,
             ui_language,
             host: computer_name(),
@@ -1172,15 +1176,35 @@ impl SimpleComponent for App {
                 }
                 self.config.set_speed_limit(direction, limited, kib);
                 let limit = self.config.speed_limit(direction);
+                let way = match direction {
+                    Direction::Down => "download",
+                    Direction::Up => "upload",
+                };
                 match limit {
-                    Some(limit) => tracing::info!("{direction:?} speed limited to {limit} B/s"),
-                    None => tracing::info!("{direction:?} speed not limited"),
+                    Some(limit) => {
+                        tracing::info!("{way} speed limited to {:.1} MiB/s", limit as f64 / MIB_F64)
+                    }
+                    None => tracing::info!("{way} speed not limited"),
                 }
                 self.save_config();
                 self.bandwidth.set_limit(direction, limit);
             }
             AppMsg::SpeedsMeasured(speeds) => {
                 // The fastest is kept in memory here; written to disk in `shutdown`.
+                let logged = &mut self.fastest_logged;
+                for (way, was, now) in [
+                    ("download", &mut logged.0, speeds.fastest_down),
+                    ("upload", &mut logged.1, speeds.fastest_up),
+                ] {
+                    // Only clear rises (a tenth or more since the last one logged).
+                    if now > *was && now - *was >= *was / 10 {
+                        *was = now;
+                        tracing::debug!(
+                            "fastest {way} speed seen: {:.1} MiB/s (over 3 s)",
+                            now as f64 / MIB_F64
+                        );
+                    }
+                }
                 if (speeds.fastest_down, speeds.fastest_up) != self.config.fastest_speeds() {
                     self.config
                         .set_fastest_speeds(speeds.fastest_down, speeds.fastest_up);
@@ -2353,6 +2377,9 @@ fn quit_on_signals(sender: &ComponentSender<App>) {
         });
     }
 }
+
+/// Bytes in a MiB, for the log's speeds.
+const MIB_F64: f64 = 1024.0 * 1024.0;
 
 /// A speed in the interface language, "2.6 MiB/s".
 fn speed_text(bytes_per_second: u64) -> String {
