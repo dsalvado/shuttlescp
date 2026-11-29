@@ -25,6 +25,7 @@ mod meter;
 mod ops;
 mod places;
 mod plan;
+mod when_done;
 
 use std::collections::HashSet;
 use std::fmt;
@@ -44,6 +45,9 @@ pub use ops::{
     windows_restored_name, windows_safe_name,
 };
 pub use places::{FilePlaces, Place, Ticket};
+pub use when_done::{
+    SavedPermissions, WhenDone, copies as when_done_copies, offered as when_done_offered,
+};
 
 use crate::checksum::Checksum;
 use crate::format::format_size;

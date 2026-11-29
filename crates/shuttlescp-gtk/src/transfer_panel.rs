@@ -28,7 +28,7 @@ use shuttlescp_core::remote::Remote;
 use shuttlescp_core::sites::{SiteVerify, new_site_id};
 use shuttlescp_core::transfer::{
     self, Bandwidth, CancelFlag, FilePlaces, ItemKind, ItemOutcome, Job, JobKind, JobSummary,
-    PartProgress, PlanItem, RateMeter, Side, TransferEvent, Verification, Verify,
+    PartProgress, PlanItem, RateMeter, Side, TransferEvent, Verification, Verify, WhenDone,
 };
 
 use crate::conflict_dialog;
@@ -1054,6 +1054,7 @@ impl TransferPanel {
                     left_site_id: connection.left.as_ref().map(|left| left.site_id.clone()),
                     job: job.clone(),
                     saved_at: PendingJob::now(),
+                    when_done: WhenDone::default(),
                 });
                 self.save_pending();
                 Some(key)
@@ -3280,6 +3281,7 @@ mod tests {
                 verify: Verify::default(),
             },
             saved_at: None,
+            when_done: WhenDone::default(),
         }
     }
 
