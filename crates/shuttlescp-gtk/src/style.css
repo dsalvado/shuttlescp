@@ -1030,3 +1030,8 @@ separator.relay-divider {
     border-radius: 6px;
     background-color: alpha(currentColor, 0.04);
 }
+
+/* A transfer with When Done actions waiting or under way. */
+.transfer-panel .transfer-row.when-done {
+    background-color: alpha(#f6d32d, 0.3);
+}

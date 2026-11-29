@@ -46,7 +46,8 @@ pub use ops::{
 };
 pub use places::{FilePlaces, Place, Ticket};
 pub use when_done::{
-    SavedPermissions, WhenDone, copies as when_done_copies, offered as when_done_offered,
+    SavedPermissions, WhenDone, WhenDoneRemotes, WhenDoneStep, carry_out as carry_out_when_done,
+    copies as when_done_copies, offered as when_done_offered,
 };
 
 use crate::checksum::Checksum;

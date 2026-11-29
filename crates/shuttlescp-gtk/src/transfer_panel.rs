@@ -28,10 +28,14 @@ use shuttlescp_core::remote::Remote;
 use shuttlescp_core::sites::{SiteVerify, new_site_id};
 use shuttlescp_core::transfer::{
     self, Bandwidth, CancelFlag, FilePlaces, ItemKind, ItemOutcome, Job, JobKind, JobSummary,
-    PartProgress, PlanItem, RateMeter, Side, TransferEvent, Verification, Verify, WhenDone,
+    PartProgress, PlanItem, RateMeter, SavedPermissions, Side, TransferEvent, Verification, Verify,
+    WhenDone, WhenDoneRemotes, WhenDoneStep,
 };
 
+use crate::confirm_dialog::{self, Confirmation};
 use crate::conflict_dialog;
+use crate::name_dialog::{self, NamePrompt};
+use crate::permissions_dialog;
 use crate::tooltip::TooltipExt;
 use shuttlescp_core::tr;
 
@@ -123,6 +127,11 @@ impl PendingStore {
     fn add(&self, pending: PendingJob) {
         self.claimed.borrow_mut().insert(pending.key.clone());
         self.transfers.borrow_mut().add(pending);
+    }
+
+    /// Change a recorded job's When Done actions.
+    fn set_when_done(&self, key: &str, when_done: WhenDone) {
+        self.transfers.borrow_mut().set_when_done(key, when_done);
     }
 
     /// Forget a job's record.
@@ -321,6 +330,112 @@ pub enum TransferPanelMsg {
     /// parts (nothing is copied).
     #[cfg(debug_assertions)]
     GalleryParts,
+    /// The user picked a When Done action for a job (right-click its line): ask for its
+    /// details.
+    AskWhenDone {
+        /// The job.
+        job: u64,
+        /// Which action.
+        action: WhenDoneChoice,
+    },
+    /// Add (or replace) one of a job's When Done actions, as the user chose it.
+    SetWhenDone {
+        /// The job.
+        job: u64,
+        /// The action.
+        change: WhenDoneChange,
+    },
+    /// Remove a job's When Done actions (the copy is left as it is).
+    RemoveWhenDone(u64),
+    /// Sudo wants a password for a job's When Done permissions: ask for it (`again`
+    /// after a wrong one).
+    WhenDoneSudoPassword {
+        /// The job.
+        job: u64,
+        /// The last password was wrong.
+        again: bool,
+    },
+    /// Sudo's password was given: carry out a job's When Done actions with it.
+    RunWhenDone {
+        /// The job.
+        job: u64,
+        /// The password.
+        password: secrecy::SecretString,
+    },
+    /// A step of a job's When Done actions started.
+    WhenDoneStepStarted {
+        /// The job.
+        job: u64,
+        /// The step.
+        step: WhenDoneStep,
+    },
+    /// A job's When Done actions ended: all done, or why one failed.
+    WhenDoneEnded {
+        /// The job.
+        job: u64,
+        /// What happened.
+        result: Result<(), String>,
+    },
+}
+
+/// A When Done action picked from a job's right-click menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhenDoneChoice {
+    /// Rename the copy.
+    Rename,
+    /// Change the copies' permissions.
+    Permissions,
+    /// Delete the sources.
+    DeleteSource,
+}
+
+/// A When Done action as the user set it up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WhenDoneChange {
+    /// Rename the copy to this.
+    Rename(String),
+    /// Change the copies' permissions so.
+    Permissions(SavedPermissions),
+    /// Delete the sources.
+    DeleteSource,
+}
+
+/// How a job's When Done actions are going.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum WhenDoneStatus {
+    /// Waiting for every file to arrive (or none chosen).
+    #[default]
+    Waiting,
+    /// Waiting for sudo's password.
+    AskingSudo,
+    /// Under way.
+    Running(WhenDoneStep),
+    /// All done.
+    Done,
+    /// One failed, for this reason.
+    Failed(String),
+}
+
+impl WhenDoneStatus {
+    /// Whether they are being carried out (asking for sudo's password included).
+    fn under_way(&self) -> bool {
+        matches!(self, Self::AskingSudo | Self::Running(_))
+    }
+}
+
+/// Which When Done entries a job's right-click menu offers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct WhenDoneMenu {
+    rename: bool,
+    permissions: bool,
+    delete_source: bool,
+    remove: bool,
+}
+
+impl WhenDoneMenu {
+    fn any(self) -> bool {
+        self.rename || self.permissions || self.delete_source || self.remove
+    }
 }
 
 /// Notifications sent to the main window.
@@ -441,6 +556,10 @@ struct JobState {
     writing: bool,
     /// Site to site, the names of the servers it copies from and to, for its title.
     route: Option<(String, String)>,
+    /// Actions to carry out on its copies once every file has arrived ("When Done").
+    when_done: WhenDone,
+    /// How they are going.
+    when_done_status: WhenDoneStatus,
 }
 
 impl JobState {
@@ -477,6 +596,8 @@ struct RowWidgets {
     /// The row shows a file that can be raised above the others (see
     /// [`RowView::can_raise`]).
     can_raise: Rc<Cell<bool>>,
+    /// The When Done entries the row's right-click menu offers.
+    when_done_menu: Rc<Cell<WhenDoneMenu>>,
 }
 
 /// State shared by the panel and its list rows.
@@ -713,9 +834,53 @@ impl Component for TransferPanel {
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>, _root: &Self::Root) {
         let _watch = crate::watchdog::handling("Transfers", &message);
         match message {
-            TransferPanelMsg::Start(job) => self.start(job, None, &sender),
+            TransferPanelMsg::Start(job) => self.start(job, None, WhenDone::default(), &sender),
             #[cfg(debug_assertions)]
             TransferPanelMsg::GalleryParts => self.gallery_parts(&sender),
+            TransferPanelMsg::AskWhenDone { job, action } => {
+                self.ask_when_done(job, action, &sender);
+            }
+            TransferPanelMsg::SetWhenDone { job, change } => {
+                self.set_when_done(job, change, &sender);
+            }
+            TransferPanelMsg::RemoveWhenDone(id) => {
+                let key = {
+                    let mut shared = self.shared.borrow_mut();
+                    let Some(job) = shared.jobs.get_mut(&id) else {
+                        return;
+                    };
+                    if job.when_done_status.under_way() {
+                        return;
+                    }
+                    tracing::info!("When Done actions removed: {}", job.job.title());
+                    job.when_done = WhenDone::default();
+                    job.when_done_status = WhenDoneStatus::Waiting;
+                    let key = job.pending_key.clone();
+                    refresh_job(&shared, id);
+                    key
+                };
+                if let Some(key) = key {
+                    self.pending.set_when_done(&key, WhenDone::default());
+                    self.save_pending();
+                }
+            }
+            TransferPanelMsg::RunWhenDone { job, password } => {
+                self.run_when_done(job, Some(password), &sender);
+            }
+            TransferPanelMsg::WhenDoneSudoPassword { job, again } => {
+                self.ask_when_done_password(job, again, &sender);
+            }
+            TransferPanelMsg::WhenDoneStepStarted { job: id, step } => {
+                let shared = &mut *self.shared.borrow_mut();
+                if let Some(job) = shared.jobs.get_mut(&id) {
+                    tracing::debug!("When Done: {step:?} for {}", job.job.title());
+                    job.when_done_status = WhenDoneStatus::Running(step);
+                    refresh_job(shared, id);
+                }
+            }
+            TransferPanelMsg::WhenDoneEnded { job: id, result } => {
+                self.when_done_ended(id, result, &sender);
+            }
             TransferPanelMsg::Cancel(id) => {
                 let forget = {
                     let mut shared = self.shared.borrow_mut();
@@ -1014,8 +1179,15 @@ impl TransferPanel {
     ///
     /// * `job` - What to do
     /// * `pending_key` - Its entry in the unfinished-transfers file, when resuming
+    /// * `when_done` - Actions to carry out on its copies once every file has arrived
     /// * `sender` - Runs the job and receives its events
-    fn start(&mut self, job: Job, pending_key: Option<String>, sender: &ComponentSender<Self>) {
+    fn start(
+        &mut self,
+        job: Job,
+        pending_key: Option<String>,
+        when_done: WhenDone,
+        sender: &ComponentSender<Self>,
+    ) {
         let id = self.next_id;
         self.next_id += 1;
         // Two jobs must never write the same files (their partial files would mix): one
@@ -1054,7 +1226,7 @@ impl TransferPanel {
                     left_site_id: connection.left.as_ref().map(|left| left.site_id.clone()),
                     job: job.clone(),
                     saved_at: PendingJob::now(),
-                    when_done: WhenDone::default(),
+                    when_done: when_done.clone(),
                 });
                 self.save_pending();
                 Some(key)
@@ -1068,7 +1240,7 @@ impl TransferPanel {
             .with_places(Arc::clone(&self.places))
             .with_bandwidth(Arc::clone(&self.bandwidth))
             .with_split_records(transfer::SplitRecords::shared());
-        self.add_job(id, &job, pending_key, &cancel, route);
+        self.add_job(id, &job, pending_key, &cancel, route, when_done);
 
         if let Some(other) = blocked_by {
             tracing::warn!(
@@ -1097,6 +1269,7 @@ impl TransferPanel {
         pending_key: Option<String>,
         cancel: &CancelFlag,
         route: Option<(String, String)>,
+        when_done: WhenDone,
     ) {
         self.shared.borrow_mut().jobs.insert(
             id,
@@ -1124,6 +1297,8 @@ impl TransferPanel {
                 shelved: 0,
                 writing: false,
                 route,
+                when_done,
+                when_done_status: WhenDoneStatus::Waiting,
             },
         );
         self.store(ListKind::Queue).append(&row_object(RowKey {
@@ -1165,7 +1340,14 @@ impl TransferPanel {
         };
         let id = self.next_id;
         self.next_id += 1;
-        self.add_job(id, &job, None, &CancelFlag::default(), None);
+        self.add_job(
+            id,
+            &job,
+            None,
+            &CancelFlag::default(),
+            None,
+            WhenDone::default(),
+        );
         let plan = files
             .iter()
             .enumerate()
@@ -1494,7 +1676,12 @@ impl TransferPanel {
         }
         let mut job = old.job;
         job.resume = true;
-        self.start(job, old.pending_key, sender);
+        // Actions already carried out (or failed) are not waiting any more.
+        let when_done = match old.when_done_status {
+            WhenDoneStatus::Waiting => old.when_done,
+            _ => WhenDone::default(),
+        };
+        self.start(job, old.pending_key, when_done, sender);
         // `start` added it at the end of the Queue, under the id it just took.
         if let Some(place) = place {
             let store = self.store(ListKind::Queue);
@@ -1723,7 +1910,10 @@ impl TransferPanel {
         tracing::info!("resuming interrupted transfer: {}", pending.job.title());
         let mut job = pending.job;
         job.resume = true;
-        self.start(job, Some(pending.key), sender);
+        if !pending.when_done.is_empty() {
+            tracing::info!("with its When Done actions: {:?}", pending.when_done);
+        }
+        self.start(job, Some(pending.key), pending.when_done, sender);
     }
 
     /// Show (or hide) the banner offering the interrupted transfers.
@@ -1855,7 +2045,7 @@ impl TransferPanel {
     /// The whole job finished: it flashes green (or red), fades, and moves to
     /// Completed (or Failed).
     fn job_finished(&mut self, id: u64, summary: JobSummary, sender: &ComponentSender<Self>) {
-        let (forget, flash_for) = {
+        let (forget, flash_for, actions) = {
             let mut shared = self.shared.borrow_mut();
             let Some(job) = shared.jobs.get_mut(&id) else {
                 return;
@@ -1869,8 +2059,12 @@ impl TransferPanel {
                 refresh_job(&shared, id);
                 return;
             }
-            // Nothing left to resume: done, or the user chose to stop it.
-            let forget = (summary.is_complete() || job.user_cancelled)
+            // Nothing left to resume: done, or the user chose to stop it. A complete job
+            // with When Done actions keeps its record until they are done, so they still
+            // run if the app closes first (resuming it finds nothing left to copy).
+            let complete = summary.is_complete();
+            let actions = complete && !job.user_cancelled && !job.when_done.is_empty();
+            let forget = ((complete && !actions) || job.user_cancelled)
                 .then(|| job.pending_key.clone())
                 .flatten();
             let flash_for = if summary.error.is_some() {
@@ -1881,11 +2075,14 @@ impl TransferPanel {
             job.summary = Some(summary);
             job.flashing = true;
             refresh_job(&shared, id);
-            (forget, flash_for)
+            (forget, flash_for, actions)
         };
         if let Some(key) = forget {
             self.pending.remove(&key);
             self.save_pending();
+        }
+        if actions {
+            self.run_when_done(id, None, sender);
         }
         for (delay, message) in [
             (
@@ -2081,6 +2278,293 @@ impl TransferPanel {
                 failed: counts.3,
             });
         }
+    }
+
+    /// The window the panel is in, for its dialogs.
+    fn window(&self) -> Option<gtk::Window> {
+        self.banner.root().and_downcast::<gtk::Window>()
+    }
+
+    /// The servers a job's When Done actions use: where its sources are and where its
+    /// copies arrived.
+    fn when_done_remotes(&self, job: &Job) -> WhenDoneRemotes {
+        let (remote, dest_remote, _) = self.connections_for(job);
+        WhenDoneRemotes {
+            sources: (job.side == Side::Remote).then(|| remote.clone()).flatten(),
+            copies: if job.between_servers {
+                dest_remote
+            } else {
+                (job.dest_side() == Side::Remote)
+                    .then_some(remote)
+                    .flatten()
+            },
+        }
+    }
+
+    /// Ask for the details of a When Done action picked for a job: the new name, the
+    /// permissions, or whether to really delete the source. The answer comes back as
+    /// [`TransferPanelMsg::SetWhenDone`], even if the job has finished meanwhile.
+    fn ask_when_done(&self, id: u64, action: WhenDoneChoice, sender: &ComponentSender<Self>) {
+        let Some(window) = self.window() else {
+            return;
+        };
+        let shared = self.shared.borrow();
+        let Some(job) = shared.jobs.get(&id) else {
+            return;
+        };
+        let set = {
+            let sender = sender.clone();
+            move |change| sender.input(TransferPanelMsg::SetWhenDone { job: id, change })
+        };
+        match action {
+            WhenDoneChoice::Rename => {
+                let name = job.job.subject();
+                let initial = job.when_done.rename.clone().unwrap_or_else(|| name.clone());
+                name_dialog::ask(
+                    &window,
+                    NamePrompt {
+                        title: &tr!("when-done-rename-title"),
+                        prompt: &tr!("when-done-rename-prompt", name = name),
+                        initial: &initial,
+                        confirm_label: &tr!("when-done-set"),
+                        side: job.job.dest_side(),
+                    },
+                    move |name| set(WhenDoneChange::Rename(name)),
+                );
+            }
+            WhenDoneChoice::Permissions => {
+                let items: Vec<permissions_dialog::Item> = job
+                    .roots
+                    .iter()
+                    .filter_map(|&root| job.items.get(root))
+                    .map(|item| permissions_dialog::Item {
+                        name: item.name.clone(),
+                        mode: None,
+                        owner: None,
+                        group: None,
+                        is_dir: item.kind == ItemKind::Folder,
+                    })
+                    .collect();
+                // Owners and sudo as the Permissions dialog offers them where the copies
+                // are: here, owners; on a server, both where it has a shell (SFTP).
+                let copies = self.when_done_remotes(&job.job).copies;
+                let offers = permissions_dialog::Offers {
+                    owners: copies.as_ref().is_none_or(Remote::can_set_owner),
+                    sudo: copies.as_ref().is_some_and(Remote::can_set_owner),
+                };
+                permissions_dialog::ask(&window, &items, offers, move |answer| {
+                    if let Some(answer) = answer {
+                        set(WhenDoneChange::Permissions(SavedPermissions {
+                            edit: answer.edit,
+                            inside: answer.inside,
+                            sudo: answer.sudo,
+                        }));
+                    }
+                });
+            }
+            WhenDoneChoice::DeleteSource => {
+                let place = match (&job.route, &self.connection, job.job.side) {
+                    (Some((from, _)), _, _) => from.clone(),
+                    (None, Some(connection), Side::Remote) => connection.name.clone(),
+                    _ => tr!("this-computer"),
+                };
+                let (title, question, detail, confirm_label) = (
+                    tr!("when-done-delete-title"),
+                    tr!(
+                        "when-done-delete-question",
+                        subject = job.job.subject(),
+                        place = place
+                    ),
+                    tr!("when-done-delete-detail"),
+                    tr!("when-done-set"),
+                );
+                confirm_dialog::ask(
+                    &window,
+                    Confirmation {
+                        title: &title,
+                        question: &question,
+                        detail: &detail,
+                        confirm_label: &confirm_label,
+                    },
+                    move |yes| {
+                        if yes {
+                            set(WhenDoneChange::DeleteSource);
+                        }
+                    },
+                );
+            }
+        }
+    }
+
+    /// Add a When Done action to a job, record it with the job, and carry the actions
+    /// out at once if every file has already arrived (the job finished while the user
+    /// was choosing).
+    fn set_when_done(&mut self, id: u64, change: WhenDoneChange, sender: &ComponentSender<Self>) {
+        let (key, when_done, now) = {
+            let mut shared = self.shared.borrow_mut();
+            let Some(job) = shared.jobs.get_mut(&id) else {
+                tracing::warn!("When Done chosen for a transfer no longer listed");
+                return;
+            };
+            if job.when_done_status.under_way() {
+                return;
+            }
+            match change {
+                WhenDoneChange::Rename(name) => job.when_done.rename = Some(name),
+                WhenDoneChange::Permissions(change) => job.when_done.permissions = Some(change),
+                WhenDoneChange::DeleteSource => job.when_done.delete_source = true,
+            }
+            job.when_done_status = WhenDoneStatus::Waiting;
+            tracing::info!("When Done for {}: {:?}", job.job.title(), job.when_done);
+            let complete = !job.is_running()
+                && !job.paused
+                && job.summary.as_ref().is_some_and(JobSummary::is_complete);
+            let taken = (job.pending_key.clone(), job.when_done.clone(), complete);
+            refresh_job(&shared, id);
+            taken
+        };
+        if let Some(key) = key {
+            self.pending.set_when_done(&key, when_done);
+            self.save_pending();
+        }
+        if now {
+            self.run_when_done(id, None, sender);
+        }
+    }
+
+    /// Carry out a complete job's When Done actions: with sudo, check it first (asking
+    /// for its password if it wants one), then each action in turn on the async runtime.
+    /// Each step and the end come back as messages.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - The job
+    /// * `password` - Sudo's password, when the user gave one
+    /// * `sender` - Receives the steps and the end
+    fn run_when_done(
+        &mut self,
+        id: u64,
+        password: Option<secrecy::SecretString>,
+        sender: &ComponentSender<Self>,
+    ) {
+        let (job, actions) = {
+            let mut shared = self.shared.borrow_mut();
+            let Some(state) = shared.jobs.get_mut(&id) else {
+                return;
+            };
+            if state.when_done.is_empty() {
+                return;
+            }
+            state.when_done_status = WhenDoneStatus::Running(WhenDoneStep::Permissions);
+            refresh_job(&shared, id);
+            let state = &shared.jobs[&id];
+            (state.job.clone(), state.when_done.clone())
+        };
+        tracing::info!("carrying out When Done for {}: {actions:?}", job.title());
+        let remotes = self.when_done_remotes(&job);
+        let input = sender.input_sender().clone();
+        relm4::spawn(async move {
+            let sudo = match (&actions.permissions, &remotes.copies) {
+                (Some(change), Some(remote)) if change.sudo => {
+                    let run_as = shuttlescp_core::remote::RunAs::Sudo {
+                        password: password.clone(),
+                    };
+                    match remote.check_sudo(&run_as).await {
+                        Ok(()) => Some(shuttlescp_core::permissions::SudoPassword::new(password)),
+                        Err(
+                            error @ (shuttlescp_core::remote::CommandError::NeedsPassword
+                            | shuttlescp_core::remote::CommandError::WrongPassword),
+                        ) => {
+                            let again =
+                                error == shuttlescp_core::remote::CommandError::WrongPassword;
+                            let _ = input
+                                .send(TransferPanelMsg::WhenDoneSudoPassword { job: id, again });
+                            return;
+                        }
+                        Err(error) => {
+                            let _ = input.send(TransferPanelMsg::WhenDoneEnded {
+                                job: id,
+                                result: Err(tr!("permissions-no-sudo", reason = error.to_string())),
+                            });
+                            return;
+                        }
+                    }
+                }
+                _ => None,
+            };
+            let steps = input.clone();
+            let result = transfer::carry_out_when_done(&job, &actions, &remotes, sudo, |step| {
+                let _ = steps.send(TransferPanelMsg::WhenDoneStepStarted { job: id, step });
+            })
+            .await;
+            let _ = input.send(TransferPanelMsg::WhenDoneEnded { job: id, result });
+        });
+    }
+
+    /// Ask for sudo's password for a job's When Done permissions; given, the actions go
+    /// on, dismissed, they fail.
+    fn ask_when_done_password(&self, id: u64, again: bool, sender: &ComponentSender<Self>) {
+        {
+            let mut shared = self.shared.borrow_mut();
+            let Some(job) = shared.jobs.get_mut(&id) else {
+                return;
+            };
+            job.when_done_status = WhenDoneStatus::AskingSudo;
+            refresh_job(&shared, id);
+        }
+        let Some(window) = self.window() else {
+            return;
+        };
+        let server = self
+            .when_done_remotes(&self.shared.borrow().jobs[&id].job)
+            .copies
+            .map(|remote| remote.host().to_owned())
+            .unwrap_or_default();
+        let sender = sender.clone();
+        permissions_dialog::ask_sudo_password(&window, &server, again, move |password| {
+            match password {
+                Some(password) => sender.input(TransferPanelMsg::RunWhenDone { job: id, password }),
+                None => sender.input(TransferPanelMsg::WhenDoneEnded {
+                    job: id,
+                    result: Err(tr!("when-done-no-password")),
+                }),
+            }
+        });
+    }
+
+    /// A job's When Done actions ended: forget its record, show how it went, and let the
+    /// panes show the result.
+    fn when_done_ended(
+        &mut self,
+        id: u64,
+        result: Result<(), String>,
+        sender: &ComponentSender<Self>,
+    ) {
+        let key = {
+            let mut shared = self.shared.borrow_mut();
+            let Some(job) = shared.jobs.get_mut(&id) else {
+                return;
+            };
+            match &result {
+                Ok(()) => tracing::info!("When Done carried out for {}", job.job.title()),
+                Err(reason) => {
+                    tracing::warn!("When Done failed for {}: {reason}", job.job.title());
+                }
+            }
+            job.when_done_status = match result {
+                Ok(()) => WhenDoneStatus::Done,
+                Err(reason) => WhenDoneStatus::Failed(reason),
+            };
+            job.when_done = WhenDone::default();
+            let key = job.pending_key.take();
+            refresh_job(&shared, id);
+            key
+        };
+        if let Some(key) = key {
+            self.pending.remove(&key);
+            self.save_pending();
+        }
+        let _ = sender.output(TransferPanelOutput::JobFinished);
     }
 
     /// Write the unfinished-transfers file, logging (not failing) on error.
@@ -2369,6 +2853,10 @@ struct RowView {
     /// A file being copied in parts, which can be raised above the others (its
     /// right-click menu).
     can_raise: bool,
+    /// A job with When Done actions waiting or under way: its line is highlighted.
+    when_done: bool,
+    /// The When Done entries of a job's right-click menu.
+    when_done_menu: WhenDoneMenu,
 }
 
 /// Show a row's current state in its widgets.
@@ -2435,6 +2923,8 @@ fn fill(widgets: &RowWidgets, shared: &Shared, key: RowKey, now: Instant) {
     widgets.remove.set_visible(row.can_remove);
     widgets.can_start_now.set(row.can_start_now);
     widgets.can_raise.set(row.can_raise);
+    widgets.when_done_menu.set(row.when_done_menu);
+    set_class(&widgets.line, "when-done", row.when_done);
     let complete = job.summary.as_ref().is_some_and(JobSummary::is_complete);
     set_class(&widgets.line, "finished-ok", job.flashing && complete);
     set_class(&widgets.line, "finished-bad", job.flashing && !complete);
@@ -2683,6 +3173,11 @@ fn job_row(job: &JobState, now: Instant) -> RowView {
     } else {
         title
     };
+    let (info, error) = match when_done_text(job) {
+        Some((text, failed)) if info.is_empty() => (text, error || failed),
+        Some((text, failed)) => (format!("{info} \u{b7} {text}"), error || failed),
+        None => (info, error),
+    };
     RowView {
         indent: 0,
         expandable: job.planned && !job.roots.is_empty(),
@@ -2741,6 +3236,75 @@ fn job_row(job: &JobState, now: Instant) -> RowView {
             }))
             || (!job.is_running() && job.paused),
         can_raise: false,
+        when_done: !job.when_done.is_empty()
+            && matches!(
+                job.when_done_status,
+                WhenDoneStatus::Waiting | WhenDoneStatus::AskingSudo | WhenDoneStatus::Running(_)
+            ),
+        when_done_menu: when_done_menu(job),
+    }
+}
+
+/// The When Done entries a job's right-click menu offers: while its files are still to
+/// arrive (running, paused, or some failed), once its plan is known, and not while
+/// its actions are under way.
+fn when_done_menu(job: &JobState) -> WhenDoneMenu {
+    let unfinished = job.is_running()
+        || job.paused
+        || job
+            .summary
+            .as_ref()
+            .is_some_and(|summary| summary.error.is_none() && !summary.is_complete());
+    let open =
+        unfinished && job.planned && !job.user_cancelled && !job.when_done_status.under_way();
+    let (rename, permissions, delete_source) = transfer::when_done_offered(&job.job);
+    WhenDoneMenu {
+        rename: open && rename,
+        permissions: open && permissions,
+        delete_source: open && delete_source && !job.when_done.delete_source,
+        remove: open && !job.when_done.is_empty(),
+    }
+}
+
+/// What a job's line says about its When Done actions, and whether that is an error;
+/// `None` when it has none.
+fn when_done_text(job: &JobState) -> Option<(String, bool)> {
+    match &job.when_done_status {
+        WhenDoneStatus::AskingSudo => Some((tr!("when-done-asking-sudo"), false)),
+        WhenDoneStatus::Running(WhenDoneStep::Permissions) => {
+            Some((tr!("when-done-step-permissions"), false))
+        }
+        WhenDoneStatus::Running(WhenDoneStep::DeleteSource) => {
+            Some((tr!("when-done-step-delete"), false))
+        }
+        WhenDoneStatus::Running(WhenDoneStep::Rename) => {
+            Some((tr!("when-done-step-rename"), false))
+        }
+        WhenDoneStatus::Done => Some((tr!("when-done-finished"), false)),
+        WhenDoneStatus::Failed(reason) => {
+            Some((tr!("when-done-failed", reason = reason.clone()), true))
+        }
+        WhenDoneStatus::Waiting if job.when_done.is_empty() => None,
+        WhenDoneStatus::Waiting => {
+            let actions = &job.when_done;
+            let mut parts = Vec::new();
+            if actions.permissions.is_some() {
+                parts.push(tr!("when-done-part-permissions"));
+            }
+            if actions.delete_source {
+                parts.push(tr!("when-done-part-delete"));
+            }
+            if let Some(name) = &actions.rename {
+                parts.push(tr!("when-done-part-rename", name = name.clone()));
+            }
+            let mut text = tr!("when-done-line", actions = parts.join(", "));
+            // Finished, but not every file arrived: it waits for a retry.
+            if job.summary.is_some() && !job.paused {
+                text.push_str(" \u{2014} ");
+                text.push_str(&tr!("when-done-waiting"));
+            }
+            Some((text, false))
+        }
     }
 }
 
@@ -2987,6 +3551,8 @@ fn item_row(job: &JobState, item: &ItemState, now: Instant) -> RowView {
             && ((item.meter.is_some() && !item.held && !item.parts.is_empty())
                 || item.meter.is_none()
                 || item.held),
+        when_done: false,
+        when_done_menu: WhenDoneMenu::default(),
     }
 }
 
@@ -3140,6 +3706,7 @@ fn build_row() -> (gtk::Box, RowWidgets) {
     // on a file's: "Raise Priority", for a file moving in parts.
     let can_start_now: Rc<Cell<bool>> = Rc::default();
     let can_raise: Rc<Cell<bool>> = Rc::default();
+    let when_done_menu: Rc<Cell<WhenDoneMenu>> = Rc::default();
     let menu = gio::Menu::new();
     let popover = gtk::PopoverMenu::from_model(Some(&menu));
     popover.set_parent(&line);
@@ -3148,35 +3715,69 @@ fn build_row() -> (gtk::Box, RowWidgets) {
         .button(gtk::gdk::BUTTON_SECONDARY)
         .build();
     {
-        let (key, can_start_now, can_raise) = (
+        let (key, can_start_now, can_raise, when_done_menu) = (
             Rc::clone(&key),
             Rc::clone(&can_start_now),
             Rc::clone(&can_raise),
+            Rc::clone(&when_done_menu),
         );
         right_click.connect_pressed(move |_, _, x, y| {
-            let entry = match key.get() {
-                Some(RowKey { job, item: None }) if can_start_now.get() => {
-                    (tr!("job-start-now"), "start-now", job, -1_i64)
+            let entry = |label: &str, action: &str, job: u64, item: i64| {
+                let entry = gio::MenuItem::new(Some(label), None);
+                entry.set_action_and_target_value(
+                    Some(&format!("{ACTION_GROUP}.{action}")),
+                    Some(&(job, item).to_variant()),
+                );
+                entry
+            };
+            menu.remove_all();
+            match key.get() {
+                Some(RowKey { job, item: None }) => {
+                    if can_start_now.get() {
+                        menu.append_item(&entry(&tr!("job-start-now"), "start-now", job, -1));
+                    }
+                    // When Done: its own section, as a submenu.
+                    let offers = when_done_menu.get();
+                    if offers.any() {
+                        let when_done = gio::Menu::new();
+                        for (offered, label, action) in [
+                            (offers.rename, tr!("when-done-rename"), "when-done-rename"),
+                            (
+                                offers.permissions,
+                                tr!("when-done-permissions"),
+                                "when-done-permissions",
+                            ),
+                            (
+                                offers.delete_source,
+                                tr!("when-done-delete-source"),
+                                "when-done-delete-source",
+                            ),
+                            (offers.remove, tr!("when-done-remove"), "when-done-remove"),
+                        ] {
+                            if offered {
+                                when_done.append_item(&entry(&label, action, job, -1));
+                            }
+                        }
+                        menu.append_submenu(Some(&tr!("when-done-menu")), &when_done);
+                    }
                 }
                 Some(RowKey {
                     job,
                     item: Some(item),
-                }) if can_raise.get() => (
-                    tr!("item-raise-priority"),
-                    "raise-priority",
-                    job,
-                    i64::try_from(item).unwrap_or(-1),
-                ),
-                _ => return,
-            };
-            let (label, action, job, item) = entry;
-            let start = gio::MenuItem::new(Some(&label), None);
-            start.set_action_and_target_value(
-                Some(&format!("{ACTION_GROUP}.{action}")),
-                Some(&(job, item).to_variant()),
-            );
-            menu.remove_all();
-            menu.append_item(&start);
+                }) if can_raise.get() => {
+                    let item = i64::try_from(item).unwrap_or(-1);
+                    menu.append_item(&entry(
+                        &tr!("item-raise-priority"),
+                        "raise-priority",
+                        job,
+                        item,
+                    ));
+                }
+                _ => {}
+            }
+            if menu.n_items() == 0 {
+                return;
+            }
             // Rounded to the pixel the menu points at.
             popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
             popover.popup();
@@ -3203,6 +3804,7 @@ fn build_row() -> (gtk::Box, RowWidgets) {
             remove,
             can_start_now,
             can_raise,
+            when_done_menu,
         },
     )
 }
@@ -3242,6 +3844,25 @@ fn register_actions(page: &gtk::Box, sender: &ComponentSender<TransferPanel>) {
     });
     add("dismiss", |job, _| TransferPanelMsg::Dismiss(job));
     add("start-now", |job, _| TransferPanelMsg::StartNow(job));
+    add("when-done-rename", |job, _| TransferPanelMsg::AskWhenDone {
+        job,
+        action: WhenDoneChoice::Rename,
+    });
+    add("when-done-permissions", |job, _| {
+        TransferPanelMsg::AskWhenDone {
+            job,
+            action: WhenDoneChoice::Permissions,
+        }
+    });
+    add("when-done-delete-source", |job, _| {
+        TransferPanelMsg::AskWhenDone {
+            job,
+            action: WhenDoneChoice::DeleteSource,
+        }
+    });
+    add("when-done-remove", |job, _| {
+        TransferPanelMsg::RemoveWhenDone(job)
+    });
     // Only ever sent for a file; a job's own line names no file, which nothing matches.
     add("raise-priority", |job, item| {
         TransferPanelMsg::RaisePriority {
@@ -3402,6 +4023,8 @@ mod tests {
             shelved: 0,
             writing: false,
             route: None,
+            when_done: WhenDone::default(),
+            when_done_status: WhenDoneStatus::Waiting,
         }
     }
 
@@ -3500,5 +4123,69 @@ mod tests {
         ]);
 
         assert_eq!(shown(&job, true), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn when_done_is_offered_until_every_file_has_arrived() {
+        // Arrange: a copy of one folder, planned and running.
+        let mut job = job_with(&[(None, ItemKind::Folder, None)]);
+        job.planned = true;
+        let all = WhenDoneMenu {
+            rename: true,
+            permissions: true,
+            delete_source: true,
+            remove: false,
+        };
+
+        // Act and Assert: running, everything is offered.
+        assert_eq!(when_done_menu(&job), all);
+        // With delete chosen it can be removed, and isn't offered twice.
+        job.when_done.delete_source = true;
+        let chosen = when_done_menu(&job);
+        assert!(chosen.remove && !chosen.delete_source);
+        // Under way, nothing can change.
+        job.when_done_status = WhenDoneStatus::Running(WhenDoneStep::DeleteSource);
+        assert_eq!(when_done_menu(&job), WhenDoneMenu::default());
+        // Finished with failures it still waits, so it can still change.
+        job.when_done_status = WhenDoneStatus::Waiting;
+        job.summary = Some(JobSummary {
+            failed: 1,
+            ..JobSummary::default()
+        });
+        assert!(when_done_menu(&job).remove);
+        // Complete, there is nothing left to wait for.
+        job.summary = Some(JobSummary::default());
+        assert_eq!(when_done_menu(&job), WhenDoneMenu::default());
+    }
+
+    #[test]
+    fn the_line_says_what_waits_and_why() {
+        let mut job = job_with(&[(None, ItemKind::Folder, None)]);
+        assert_eq!(when_done_text(&job), None);
+        job.when_done = WhenDone {
+            permissions: None,
+            delete_source: true,
+            rename: Some(String::from("Movies 2026")),
+        };
+        let (text, error) = when_done_text(&job).expect("text");
+        assert!(
+            text.contains("delete the source") && text.contains("Movies 2026"),
+            "{text}"
+        );
+        assert!(!error);
+        // Some files failed: it says it waits for them.
+        job.summary = Some(JobSummary {
+            failed: 2,
+            ..JobSummary::default()
+        });
+        let (text, _) = when_done_text(&job).expect("text");
+        assert!(
+            text.contains("waits until every file has arrived"),
+            "{text}"
+        );
+        // A failure is shown as an error.
+        job.when_done_status = WhenDoneStatus::Failed(String::from("name taken"));
+        let (text, error) = when_done_text(&job).expect("text");
+        assert!(text.contains("name taken") && error, "{text}");
     }
 }

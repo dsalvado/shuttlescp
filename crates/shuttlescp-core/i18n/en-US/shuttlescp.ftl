@@ -945,3 +945,32 @@ keyring-error-unsupported = saving passwords is not supported on this platform y
 settings-error-invalid = invalid settings in { $path }: { $reason }
 folder-error-into-itself = a folder cannot go inside itself
 folder-error-exists = there is already a folder "{ $folder }"
+
+## When Done: actions on a transfer's copies once every file has arrived.
+when-done-not-all = { $count ->
+        [one] 1 item was not done
+       *[other] { $count } items were not done
+    }
+when-done-menu = When Done
+when-done-rename = Rename…
+when-done-permissions = Set Permissions…
+when-done-delete-source = Delete the Source…
+when-done-remove = Remove When Done Actions
+when-done-rename-title = Rename When Done
+when-done-rename-prompt = New name for { $name } once every file has arrived:
+when-done-set = Set
+when-done-delete-title = Delete the Source When Done
+when-done-delete-question = Delete { $subject } from { $place } when done?
+when-done-delete-detail = Once every file has arrived (and has been checked), the original is deleted. This cannot be undone.
+when-done-line = When done: { $actions }
+when-done-part-permissions = set permissions
+when-done-part-delete = delete the source
+when-done-part-rename = rename to “{ $name }”
+when-done-waiting = waits until every file has arrived
+when-done-step-permissions = When done: setting permissions…
+when-done-step-delete = When done: deleting the source…
+when-done-step-rename = When done: renaming…
+when-done-asking-sudo = When done: waiting for sudo’s password
+when-done-finished = When done: done
+when-done-no-password = no sudo password was given
+when-done-failed = When done failed: { $reason }

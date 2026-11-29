@@ -771,3 +771,32 @@ keyring-error-unsupported = guardar contraseñas aún no es compatible con este 
 settings-error-invalid = ajustes no válidos en { $path }: { $reason }
 folder-error-into-itself = una carpeta no puede ir dentro de sí misma
 folder-error-exists = ya existe una carpeta «{ $folder }»
+
+## When Done: actions on a transfer's copies once every file has arrived.
+when-done-not-all = { $count ->
+        [one] 1 elemento no se completó
+       *[other] { $count } elementos no se completaron
+    }
+when-done-menu = Al terminar
+when-done-rename = Renombrar…
+when-done-permissions = Cambiar permisos…
+when-done-delete-source = Eliminar el origen…
+when-done-remove = Quitar las acciones al terminar
+when-done-rename-title = Renombrar al terminar
+when-done-rename-prompt = Nuevo nombre para { $name } cuando hayan llegado todos los archivos:
+when-done-set = Establecer
+when-done-delete-title = Eliminar el origen al terminar
+when-done-delete-question = ¿Eliminar { $subject } de { $place } al terminar?
+when-done-delete-detail = Cuando hayan llegado todos los archivos (y se hayan comprobado), se elimina el original. No se puede deshacer.
+when-done-line = Al terminar: { $actions }
+when-done-part-permissions = cambiar permisos
+when-done-part-delete = eliminar el origen
+when-done-part-rename = renombrar a «{ $name }»
+when-done-waiting = espera a que lleguen todos los archivos
+when-done-step-permissions = Al terminar: cambiando permisos…
+when-done-step-delete = Al terminar: eliminando el origen…
+when-done-step-rename = Al terminar: renombrando…
+when-done-asking-sudo = Al terminar: esperando la contraseña de sudo
+when-done-finished = Al terminar: hecho
+when-done-no-password = no se dio la contraseña de sudo
+when-done-failed = Al terminar falló: { $reason }

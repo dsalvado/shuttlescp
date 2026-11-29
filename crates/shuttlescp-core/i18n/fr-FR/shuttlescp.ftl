@@ -771,3 +771,32 @@ keyring-error-unsupported = l'enregistrement des mots de passe n'est pas encore 
 settings-error-invalid = paramètres non valides dans { $path } : { $reason }
 folder-error-into-itself = un dossier ne peut pas aller dans lui-même
 folder-error-exists = il existe déjà un dossier « { $folder } »
+
+## When Done: actions on a transfer's copies once every file has arrived.
+when-done-not-all = { $count ->
+        [one] 1 élément n’a pas été traité
+       *[other] { $count } éléments n’ont pas été traités
+    }
+when-done-menu = Une fois terminé
+when-done-rename = Renommer…
+when-done-permissions = Changer les permissions…
+when-done-delete-source = Supprimer la source…
+when-done-remove = Retirer les actions de fin
+when-done-rename-title = Renommer une fois terminé
+when-done-rename-prompt = Nouveau nom pour { $name } une fois tous les fichiers arrivés :
+when-done-set = Définir
+when-done-delete-title = Supprimer la source une fois terminé
+when-done-delete-question = Supprimer { $subject } de { $place } une fois terminé ?
+when-done-delete-detail = Une fois tous les fichiers arrivés (et vérifiés), l’original est supprimé. Cette action est irréversible.
+when-done-line = Une fois terminé : { $actions }
+when-done-part-permissions = changer les permissions
+when-done-part-delete = supprimer la source
+when-done-part-rename = renommer en « { $name } »
+when-done-waiting = attend que tous les fichiers soient arrivés
+when-done-step-permissions = Une fois terminé : changement des permissions…
+when-done-step-delete = Une fois terminé : suppression de la source…
+when-done-step-rename = Une fois terminé : renommage…
+when-done-asking-sudo = Une fois terminé : en attente du mot de passe sudo
+when-done-finished = Une fois terminé : fait
+when-done-no-password = aucun mot de passe sudo n’a été donné
+when-done-failed = Échec de l’action de fin : { $reason }

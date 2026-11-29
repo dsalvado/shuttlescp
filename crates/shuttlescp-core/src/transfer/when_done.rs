@@ -13,8 +13,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::path::SidePath;
-use crate::permissions::{PermissionEdit, Scope};
-use crate::transfer::Job;
+use crate::permissions::{self, PermissionEdit, PermissionsJob, Scope, SudoPassword};
+use crate::remote::{Remote, RunAs};
+use crate::transfer::endpoint::Endpoint;
+use crate::transfer::{CancelFlag, Job, JobKind, JobSummary};
 
 /// The actions waiting for a transfer to complete; [`WhenDone::is_empty`] when none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +79,156 @@ pub fn copies(job: &Job) -> Vec<SidePath> {
         .collect()
 }
 
+/// The step of a transfer's When Done actions under way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhenDoneStep {
+    /// Changing the copies' permissions.
+    Permissions,
+    /// Deleting the sources.
+    DeleteSource,
+    /// Renaming the copy.
+    Rename,
+}
+
+/// The servers a transfer's When Done actions use: where its sources are and where its
+/// copies are (`None` for this computer).
+#[derive(Debug, Clone, Default)]
+pub struct WhenDoneRemotes {
+    /// The sources' server.
+    pub sources: Option<Remote>,
+    /// The copies' server.
+    pub copies: Option<Remote>,
+}
+
+/// Carry out a complete transfer's When Done actions, in their order: permissions, then
+/// deleting the sources, then the rename. Stops at the first that fails.
+///
+/// # Arguments
+///
+/// * `job` - The transfer, complete
+/// * `actions` - What to do
+/// * `remotes` - The servers its sources and copies are on
+/// * `sudo` - Sudo's password if the permissions are changed through it (checked first)
+/// * `step` - Told each step as it starts
+///
+/// # Errors
+///
+/// Why an action failed; those before it were done
+pub async fn carry_out(
+    job: &Job,
+    actions: &WhenDone,
+    remotes: &WhenDoneRemotes,
+    sudo: Option<SudoPassword>,
+    step: impl Fn(WhenDoneStep),
+) -> Result<(), String> {
+    let copies = copies(job);
+    if let Some(change) = &actions.permissions {
+        step(WhenDoneStep::Permissions);
+        set_permissions(job, &copies, change, remotes.copies.as_ref(), sudo).await?;
+    }
+    if actions.delete_source {
+        step(WhenDoneStep::DeleteSource);
+        let delete = Job {
+            kind: JobKind::Delete,
+            dest_dir: job
+                .sources
+                .first()
+                .cloned()
+                .unwrap_or_else(|| job.dest_dir.clone()),
+            same_side: false,
+            between_servers: false,
+            resume: false,
+            permissions: None,
+            split: false,
+            ..job.clone()
+        };
+        let summary = super::run(
+            delete,
+            remotes.sources.clone(),
+            None,
+            CancelFlag::default(),
+            |_| {},
+        )
+        .await;
+        complete(&summary)?;
+    }
+    if let Some(name) = &actions.rename {
+        step(WhenDoneStep::Rename);
+        let copy = copies
+            .first()
+            .ok_or_else(|| String::from("a rename needs one file or folder"))?;
+        super::ops::rename(remotes.copies.as_ref(), copy, name).await?;
+    }
+    Ok(())
+}
+
+/// Change the copies' permissions as `change` says: with everything inside them as a
+/// permissions job, otherwise each copy itself.
+async fn set_permissions(
+    job: &Job,
+    copies: &[SidePath],
+    change: &SavedPermissions,
+    remote: Option<&Remote>,
+    sudo: Option<SudoPassword>,
+) -> Result<(), String> {
+    let sudo = change.sudo.then(|| sudo.unwrap_or_default());
+    match change.inside {
+        Some((scope, execute_only_on_folders)) => {
+            let side = job.dest_side();
+            let permissions = Job {
+                kind: JobKind::Permissions,
+                side,
+                sources: copies.to_vec(),
+                dest_dir: job.dest_dir.clone(),
+                same_side: false,
+                between_servers: false,
+                resume: false,
+                permissions: Some(PermissionsJob {
+                    edit: change.edit.clone(),
+                    scope,
+                    execute_only_on_folders,
+                    sudo,
+                }),
+                split: false,
+                ..job.clone()
+            };
+            let summary = super::run(
+                permissions,
+                remote.cloned(),
+                None,
+                CancelFlag::default(),
+                |_| {},
+            )
+            .await;
+            complete(&summary)
+        }
+        None => {
+            let run_as = sudo.as_ref().map_or(RunAs::User, SudoPassword::run_as);
+            let endpoint = Endpoint::of(remote);
+            for copy in copies {
+                let mode = endpoint.stat(copy, false).await?.mode;
+                permissions::apply(remote, copy, mode, &change.edit, &run_as)
+                    .await
+                    .map_err(|error| error.message)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// `Ok` for a job that did everything, otherwise why not.
+fn complete(summary: &JobSummary) -> Result<(), String> {
+    if summary.is_complete() {
+        return Ok(());
+    }
+    Err(summary.error.clone().unwrap_or_else(|| {
+        crate::tr!(
+            "when-done-not-all",
+            count = summary.failed + summary.cancelled
+        )
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +285,114 @@ mod tests {
                 SidePath::Local(PathBuf::from("/home/me/Downloads/notes.txt")),
             ]
         );
+    }
+
+    /// A finished copy on this computer: `source` (a folder with a file in it) copied
+    /// into `dest`.
+    fn copied_here(root: &std::path::Path) -> Job {
+        let source = root.join("incoming/Movies");
+        let dest = root.join("library");
+        for folder in [&source, &dest.join("Movies")] {
+            std::fs::create_dir_all(folder).expect("folder");
+            std::fs::write(folder.join("film.mkv"), b"frames").expect("file");
+        }
+        Job {
+            kind: JobKind::Copy,
+            side: Side::Local,
+            sources: vec![SidePath::Local(source)],
+            dest_dir: SidePath::Local(dest),
+            same_side: true,
+            ..job(JobKind::Copy, &[])
+        }
+    }
+
+    #[tokio::test]
+    async fn the_actions_run_in_order_and_the_rename_comes_last() {
+        // Arrange
+        let temp = tempfile::tempdir().expect("temp dir");
+        let job = copied_here(temp.path());
+        let actions = WhenDone {
+            permissions: None,
+            delete_source: true,
+            rename: Some(String::from("Movies 2026")),
+        };
+        let steps = std::sync::Mutex::new(Vec::new());
+
+        // Act
+        let result = carry_out(&job, &actions, &WhenDoneRemotes::default(), None, |step| {
+            steps.lock().expect("lock").push(step);
+        })
+        .await;
+
+        // Assert
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            *steps.lock().expect("lock"),
+            vec![WhenDoneStep::DeleteSource, WhenDoneStep::Rename]
+        );
+        assert!(
+            !temp.path().join("incoming/Movies").exists(),
+            "source deleted"
+        );
+        assert!(!temp.path().join("library/Movies").exists());
+        assert!(temp.path().join("library/Movies 2026/film.mkv").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn permissions_change_the_copy_with_what_is_inside_it() {
+        use std::os::unix::fs::PermissionsExt;
+        // Arrange: others may not read anything inside the copy.
+        let temp = tempfile::tempdir().expect("temp dir");
+        let job = copied_here(temp.path());
+        let actions = WhenDone {
+            permissions: Some(SavedPermissions {
+                edit: PermissionEdit {
+                    set: 0,
+                    clear: 0o007,
+                    owner: None,
+                    group: None,
+                },
+                inside: Some((Scope::All, false)),
+                sudo: false,
+            }),
+            ..WhenDone::default()
+        };
+
+        // Act
+        let result = carry_out(&job, &actions, &WhenDoneRemotes::default(), None, |_| {}).await;
+
+        // Assert: the copy and the file in it changed; the source did not.
+        assert_eq!(result, Ok(()));
+        let mode = |path: &str| {
+            std::fs::metadata(temp.path().join(path))
+                .expect("stat")
+                .permissions()
+                .mode()
+                & 0o007
+        };
+        assert_eq!(mode("library/Movies"), 0);
+        assert_eq!(mode("library/Movies/film.mkv"), 0);
+        assert_ne!(mode("incoming/Movies/film.mkv"), 0);
+    }
+
+    #[tokio::test]
+    async fn a_rename_that_cannot_be_done_says_why() {
+        // Arrange: a folder of that name is already there.
+        let temp = tempfile::tempdir().expect("temp dir");
+        let job = copied_here(temp.path());
+        std::fs::create_dir(temp.path().join("library/Taken")).expect("folder");
+        let actions = WhenDone {
+            rename: Some(String::from("Taken")),
+            ..WhenDone::default()
+        };
+
+        // Act
+        let result = carry_out(&job, &actions, &WhenDoneRemotes::default(), None, |_| {}).await;
+
+        // Assert: refused, and the copy left as it was.
+        assert!(result.is_err(), "{result:?}");
+        assert!(temp.path().join("library/Movies/film.mkv").exists());
     }
 
     #[test]

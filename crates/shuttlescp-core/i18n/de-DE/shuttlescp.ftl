@@ -771,3 +771,32 @@ keyring-error-unsupported = das Speichern von Passwörtern wird auf diesem Syste
 settings-error-invalid = ungültige Einstellungen in { $path }: { $reason }
 folder-error-into-itself = ein Ordner kann nicht in sich selbst verschoben werden
 folder-error-exists = es gibt bereits einen Ordner „{ $folder }“
+
+## When Done: actions on a transfer's copies once every file has arrived.
+when-done-not-all = { $count ->
+        [one] 1 Eintrag wurde nicht erledigt
+       *[other] { $count } Einträge wurden nicht erledigt
+    }
+when-done-menu = Wenn fertig
+when-done-rename = Umbenennen…
+when-done-permissions = Berechtigungen setzen…
+when-done-delete-source = Quelle löschen…
+when-done-remove = Aktionen für „Wenn fertig“ entfernen
+when-done-rename-title = Umbenennen, wenn fertig
+when-done-rename-prompt = Neuer Name für { $name }, sobald alle Dateien angekommen sind:
+when-done-set = Festlegen
+when-done-delete-title = Quelle löschen, wenn fertig
+when-done-delete-question = { $subject } von { $place } löschen, wenn fertig?
+when-done-delete-detail = Sobald alle Dateien angekommen sind (und geprüft wurden), wird das Original gelöscht. Das lässt sich nicht rückgängig machen.
+when-done-line = Wenn fertig: { $actions }
+when-done-part-permissions = Berechtigungen setzen
+when-done-part-delete = Quelle löschen
+when-done-part-rename = umbenennen in „{ $name }“
+when-done-waiting = wartet, bis alle Dateien angekommen sind
+when-done-step-permissions = Wenn fertig: Berechtigungen werden gesetzt…
+when-done-step-delete = Wenn fertig: Quelle wird gelöscht…
+when-done-step-rename = Wenn fertig: wird umbenannt…
+when-done-asking-sudo = Wenn fertig: wartet auf das sudo-Passwort
+when-done-finished = Wenn fertig: erledigt
+when-done-no-password = es wurde kein sudo-Passwort eingegeben
+when-done-failed = Wenn fertig fehlgeschlagen: { $reason }
