@@ -353,6 +353,7 @@ job-cancel-paused = Die angehaltene Übertragung abbrechen
 job-pause = Anhalten: vorerst stoppen und Kopiertes behalten
 job-resume = Fortsetzen: dort weitermachen, wo angehalten wurde
 job-start-now = Jetzt starten
+job-pause-menu = Übertragung anhalten
 item-raise-priority = Priorität erhöhen
 job-retry = Wiederholen: dort weitermachen, wo sie stoppte
 job-remove = Aus der Liste entfernen
@@ -780,7 +781,6 @@ when-done-not-all = { $count ->
        *[other] { $count } Einträge wurden nicht erledigt
     }
 when-done-menu = Aktionen nach Abschluss
-when-done-rename = Umbenennen…
 when-done-permissions = Berechtigungen setzen…
 when-done-delete-source = Quelle löschen…
 when-done-rename-title = Umbenennen nach Abschluss
@@ -801,7 +801,10 @@ when-done-asking-sudo = Nach Abschluss: wartet auf das sudo-Passwort
 when-done-finished = Nach Abschluss: erledigt
 when-done-no-password = es wurde kein sudo-Passwort eingegeben
 when-done-failed = Aktion nach Abschluss fehlgeschlagen: { $reason }
-when-done-undo-rename = Rückgängig: umbenennen in „{ $name }“
 when-done-undo-permissions = Rückgängig: Berechtigungen setzen
 when-done-undo-delete = Rückgängig: Quelle löschen
 when-done-waiting-title = Wartet auf den Abschluss
+when-done-rename-folder = Ordner umbenennen…
+when-done-rename-file = Datei umbenennen…
+when-done-undo-rename-folder = Rückgängig: Ordner umbenennen in „{ $name }“
+when-done-undo-rename-file = Rückgängig: Datei umbenennen in „{ $name }“

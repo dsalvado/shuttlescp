@@ -435,6 +435,8 @@ impl WhenDoneStatus {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct WhenDoneMenu {
     rename: bool,
+    /// The one item a rename would rename is a folder (else a file).
+    rename_folder: bool,
     permissions: bool,
     delete_source: bool,
     /// The actions waiting can be undone, one by one.
@@ -594,6 +596,8 @@ struct RowWidgets {
     line: gtk::Box,
     /// Removes a finished job from the list.
     remove: gtk::Button,
+    /// The row shows a job that can be paused (its right-click menu offers it too).
+    can_pause: Rc<Cell<bool>>,
     /// The row shows a job that can start now (see [`RowView::can_start_now`]).
     can_start_now: Rc<Cell<bool>>,
     /// The row shows a file that can be raised above the others (see
@@ -853,6 +857,7 @@ impl Component for TransferPanel {
                     let widgets = shared.bound.get(&key)?;
                     let menu = row_menu(
                         key,
+                        widgets.can_pause.get(),
                         widgets.can_start_now.get(),
                         false,
                         widgets.when_done_menu.get(),
@@ -2959,6 +2964,8 @@ fn fill(widgets: &RowWidgets, shared: &Shared, key: RowKey, now: Instant) {
         .status
         .set_visible(!row.can_cancel && !row.can_retry);
     widgets.remove.set_visible(row.can_remove);
+    // The job's own line only: a file's Pause is its button alone.
+    widgets.can_pause.set(row.can_pause && key.item.is_none());
     widgets.can_start_now.set(row.can_start_now);
     widgets.can_raise.set(row.can_raise);
     widgets.when_done_menu.set(row.when_done_menu);
@@ -3263,16 +3270,10 @@ fn job_row(job: &JobState, now: Instant) -> RowView {
         },
         // Finished jobs in the Queue are on their way out on their own.
         can_remove: !job.is_running() && job.list != ListKind::Queue,
-        // A file waiting for a place within the limit (not started, or held back), or a
-        // paused job.
-        can_start_now: (job.is_running()
-            && !job.paused
-            && job.items.iter().any(|item| {
-                item.kind == ItemKind::File
-                    && item.outcome.is_none()
-                    && !item.paused
-                    && (item.meter.is_none() || item.held)
-            }))
+        // Held up by the limit shared with other transfers: a file of it held back for
+        // another's, or none of its files moving while some wait. (Files waiting only
+        // for its own "Files at once" would gain nothing.) Or a paused job.
+        can_start_now: (job.is_running() && !job.paused && held_up(job))
             || (!job.is_running() && job.paused),
         can_raise: false,
         when_done: !job.when_done.is_empty()
@@ -3283,6 +3284,17 @@ fn job_row(job: &JobState, now: Instant) -> RowView {
         when_done_menu: when_done_menu(job),
         when_done_actions: job.when_done.clone(),
     }
+}
+
+/// Whether a running job is held up by the transfer limit shared with other jobs: a
+/// file of it held back for another job's, or none of its files moving while some
+/// wait for a place.
+fn held_up(job: &JobState) -> bool {
+    let waiting =
+        |item: &&ItemState| item.kind == ItemKind::File && item.outcome.is_none() && !item.paused;
+    let files: Vec<&ItemState> = job.items.iter().filter(waiting).collect();
+    files.iter().any(|item| item.held)
+        || (!files.is_empty() && files.iter().all(|item| item.meter.is_none()))
 }
 
 /// The When Done entries a job's right-click menu offers: while its files are still to
@@ -3300,6 +3312,11 @@ fn when_done_menu(job: &JobState) -> WhenDoneMenu {
     let (rename, permissions, delete_source) = transfer::when_done_offered(&job.job);
     WhenDoneMenu {
         rename: open && rename,
+        rename_folder: job
+            .roots
+            .first()
+            .and_then(|&root| job.items.get(root))
+            .is_some_and(|item| item.kind == ItemKind::Folder),
         permissions: open && permissions,
         delete_source: open && delete_source && !job.when_done.delete_source,
         undo: open && !job.when_done.is_empty(),
@@ -3735,6 +3752,7 @@ fn build_row() -> (gtk::Box, RowWidgets) {
     // Right-click: a menu built for the line as it is now (see `row_menu`), in a popover
     // made for it. Made afresh each time from the finished menu, GTK sizes it right at
     // once; one kept and refilled just before opening first showed at its old size.
+    let can_pause: Rc<Cell<bool>> = Rc::default();
     let can_start_now: Rc<Cell<bool>> = Rc::default();
     let can_raise: Rc<Cell<bool>> = Rc::default();
     let when_done_menu: Rc<Cell<WhenDoneMenu>> = Rc::default();
@@ -3743,8 +3761,9 @@ fn build_row() -> (gtk::Box, RowWidgets) {
         .button(gtk::gdk::BUTTON_SECONDARY)
         .build();
     {
-        let (key, can_start_now, can_raise, when_done_menu, when_done_actions, line) = (
+        let (key, can_pause, can_start_now, can_raise, when_done_menu, when_done_actions, line) = (
             Rc::clone(&key),
+            Rc::clone(&can_pause),
             Rc::clone(&can_start_now),
             Rc::clone(&can_raise),
             Rc::clone(&when_done_menu),
@@ -3757,6 +3776,7 @@ fn build_row() -> (gtk::Box, RowWidgets) {
             };
             let menu = row_menu(
                 key,
+                can_pause.get(),
                 can_start_now.get(),
                 can_raise.get(),
                 when_done_menu.get(),
@@ -3786,6 +3806,7 @@ fn build_row() -> (gtk::Box, RowWidgets) {
             retry,
             line,
             remove,
+            can_pause,
             can_start_now,
             can_raise,
             when_done_menu,
@@ -3812,12 +3833,13 @@ fn open_row_menu(line: &gtk::Box, menu: &gio::Menu, x: f64, y: f64) -> gtk::Popo
     popover
 }
 
-/// A transfer line's right-click menu. On a job's line: Start now (for a job waiting,
-/// held back or paused), then a section "Actions when complete" with those it can
+/// A transfer line's right-click menu. On a job's line: Pause Transfer (running) and
+/// Start Now (held up by the shared limit, or paused), then a section "Actions when complete" with those it can
 /// take, then a section with an Undo entry for each action waiting. On a file's line:
 /// Raise Priority, for a file moving in parts or waiting for a place.
 fn row_menu(
     key: RowKey,
+    can_pause: bool,
     can_start_now: bool,
     can_raise: bool,
     offers: WhenDoneMenu,
@@ -3834,14 +3856,24 @@ fn row_menu(
     let menu = gio::Menu::new();
     match key.item {
         None => {
+            let top = gio::Menu::new();
+            if can_pause {
+                top.append_item(&entry(&tr!("job-pause-menu"), "pause", -1));
+            }
             if can_start_now {
-                let top = gio::Menu::new();
                 top.append_item(&entry(&tr!("job-start-now"), "start-now", -1));
+            }
+            if top.n_items() > 0 {
                 menu.append_section(None, &top);
             }
+            let rename = if offers.rename_folder {
+                tr!("when-done-rename-folder")
+            } else {
+                tr!("when-done-rename-file")
+            };
             let actions = gio::Menu::new();
             for (offered, label, action) in [
-                (offers.rename, tr!("when-done-rename"), "when-done-rename"),
+                (offers.rename, rename, "when-done-rename"),
                 (
                     offers.permissions,
                     tr!("when-done-permissions"),
@@ -3863,11 +3895,12 @@ fn row_menu(
             if offers.undo {
                 let undo = gio::Menu::new();
                 if let Some(name) = &waiting.rename {
-                    undo.append_item(&entry(
-                        &tr!("when-done-undo-rename", name = name.clone()),
-                        "when-done-undo-rename",
-                        -1,
-                    ));
+                    let label = if offers.rename_folder {
+                        tr!("when-done-undo-rename-folder", name = name.clone())
+                    } else {
+                        tr!("when-done-undo-rename-file", name = name.clone())
+                    };
+                    undo.append_item(&entry(&label, "when-done-undo-rename", -1));
                 }
                 if waiting.permissions.is_some() {
                     undo.append_item(&entry(
@@ -4235,6 +4268,7 @@ mod tests {
         job.planned = true;
         let all = WhenDoneMenu {
             rename: true,
+            rename_folder: true,
             permissions: true,
             delete_source: true,
             undo: false,
@@ -4248,7 +4282,13 @@ mod tests {
         assert!(chosen.undo && !chosen.delete_source);
         // Under way, nothing can change.
         job.when_done_status = WhenDoneStatus::Running(WhenDoneStep::DeleteSource);
-        assert_eq!(when_done_menu(&job), WhenDoneMenu::default());
+        assert_eq!(
+            when_done_menu(&job),
+            WhenDoneMenu {
+                rename_folder: true,
+                ..WhenDoneMenu::default()
+            }
+        );
         // Finished with failures it still waits, so it can still change.
         job.when_done_status = WhenDoneStatus::Waiting;
         job.summary = Some(JobSummary {
@@ -4258,7 +4298,13 @@ mod tests {
         assert!(when_done_menu(&job).undo);
         // Complete, there is nothing left to wait for.
         job.summary = Some(JobSummary::default());
-        assert_eq!(when_done_menu(&job), WhenDoneMenu::default());
+        assert_eq!(
+            when_done_menu(&job),
+            WhenDoneMenu {
+                rename_folder: true,
+                ..WhenDoneMenu::default()
+            }
+        );
     }
 
     #[test]
@@ -4290,5 +4336,23 @@ mod tests {
         job.when_done_status = WhenDoneStatus::Failed(String::from("name taken"));
         let (text, error) = when_done_text(&job).expect("text");
         assert!(text.contains("name taken") && error, "{text}");
+    }
+
+    #[test]
+    fn start_now_is_for_a_transfer_held_up_by_the_shared_limit() {
+        // Arrange: two files, neither started.
+        let mut job = job_with(&[(None, ItemKind::File, None), (None, ItemKind::File, None)]);
+
+        // Act and Assert: none moving while some wait: held up.
+        assert!(held_up(&job));
+        // One moving, the other waiting for the job's own Files at once: not held up.
+        job.items[0].meter = Some(RateMeter::new(Instant::now()));
+        assert!(!held_up(&job));
+        // One held back for another job's file: held up.
+        job.items[0].held = true;
+        assert!(held_up(&job));
+        // All done: nothing to start.
+        let done = job_with(&[(None, ItemKind::File, Some(ItemOutcome::Done))]);
+        assert!(!held_up(&done));
     }
 }

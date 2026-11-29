@@ -437,6 +437,7 @@ job-cancel-paused = Cancel the paused transfer
 job-pause = Pause: stop for now, keeping what is copied
 job-resume = Resume: continue where it was paused
 job-start-now = Start now
+job-pause-menu = Pause Transfer
 item-raise-priority = Raise Priority
 job-retry = Retry: continue where it stopped
 job-remove = Remove from the list
@@ -954,7 +955,6 @@ when-done-not-all = { $count ->
        *[other] { $count } items were not done
     }
 when-done-menu = Actions when complete
-when-done-rename = Rename…
 when-done-permissions = Set Permissions…
 when-done-delete-source = Delete the Source…
 when-done-rename-title = Rename When Complete
@@ -975,7 +975,10 @@ when-done-asking-sudo = When complete: waiting for sudo’s password
 when-done-finished = When complete: done
 when-done-no-password = no sudo password was given
 when-done-failed = Action when complete failed: { $reason }
-when-done-undo-rename = Undo: rename to “{ $name }”
 when-done-undo-permissions = Undo: set permissions
 when-done-undo-delete = Undo: delete the source
 when-done-waiting-title = Waiting to run
+when-done-rename-folder = Rename Folder…
+when-done-rename-file = Rename File…
+when-done-undo-rename-folder = Undo: rename folder to “{ $name }”
+when-done-undo-rename-file = Undo: rename file to “{ $name }”

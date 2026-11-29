@@ -353,6 +353,7 @@ job-cancel-paused = Cancelar a transferência pausada
 job-pause = Pausar: parar por enquanto, mantendo o que foi copiado
 job-resume = Retomar: continuar de onde foi pausada
 job-start-now = Iniciar agora
+job-pause-menu = Pausar transferência
 item-raise-priority = Aumentar prioridade
 job-retry = Tentar de novo: continuar de onde parou
 job-remove = Remover da lista
@@ -780,7 +781,6 @@ when-done-not-all = { $count ->
        *[other] { $count } itens não foram concluídos
     }
 when-done-menu = Ações ao concluir
-when-done-rename = Renomear…
 when-done-permissions = Alterar permissões…
 when-done-delete-source = Excluir a origem…
 when-done-rename-title = Renomear ao concluir
@@ -801,7 +801,10 @@ when-done-asking-sudo = Ao concluir: aguardando a senha do sudo
 when-done-finished = Ao concluir: feito
 when-done-no-password = nenhuma senha do sudo foi informada
 when-done-failed = Ao concluir falhou: { $reason }
-when-done-undo-rename = Desfazer: renomear para “{ $name }”
 when-done-undo-permissions = Desfazer: alterar permissões
 when-done-undo-delete = Desfazer: excluir a origem
 when-done-waiting-title = Aguardando
+when-done-rename-folder = Renomear pasta…
+when-done-rename-file = Renomear arquivo…
+when-done-undo-rename-folder = Desfazer: renomear a pasta para “{ $name }”
+when-done-undo-rename-file = Desfazer: renomear o arquivo para “{ $name }”
