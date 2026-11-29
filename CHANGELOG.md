@@ -7,6 +7,17 @@ becomes its release notes on GitHub.
 
 ## [Unreleased]
 
+### Changed
+
+- The Multi-part copy is offered for folders too: files of 1 GiB or more inside them are
+  copied in parts, the others whole.
+
+### Fixed
+
+- Browsing an FTP site while transfers use all its connections (several downloads, or a
+  file in parts) no longer waits for one of them to finish: two connections are always
+  kept for listings and other commands.
+
 ## [0.31.0] - 2026-11-29
 
 ### Added

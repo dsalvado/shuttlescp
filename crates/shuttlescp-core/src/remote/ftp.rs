@@ -92,6 +92,28 @@ struct Pool {
     /// How many connections are allowed: the slots, counting those held. Lowered when
     /// the server refuses one.
     limit: AtomicUsize,
+    /// One per connection file transfers may hold at once: the limit less
+    /// [`BROWSING_CONNECTIONS`], so however many transfers run (several jobs, a file in
+    /// parts), listings and other commands still find a connection.
+    streams: Arc<Semaphore>,
+    /// How many connections file transfers may hold: the streams, counting those held.
+    stream_limit: AtomicUsize,
+}
+
+/// What a connection is leased for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Use {
+    /// A command answered at once (a listing, a rename): any connection.
+    Command,
+    /// A file's bytes, or a checksum the server reads the whole file for: held long,
+    /// so only within the connections left for transfers.
+    Stream,
+}
+
+/// How many connections transfers may hold out of `limit`: all but those kept for
+/// browsing, and at least one.
+fn stream_limit(limit: usize) -> usize {
+    limit.saturating_sub(BROWSING_CONNECTIONS).max(1)
 }
 
 /// A connection checked out of the pool; it goes back when dropped (unless discarded).
@@ -100,6 +122,8 @@ struct Lease {
     pool: Arc<Pool>,
     /// Holding it counts against the pool's limit.
     _slot: OwnedSemaphorePermit,
+    /// For a [`Use::Stream`]: holding it counts against the transfers' share.
+    _stream: Option<OwnedSemaphorePermit>,
     /// Came from the pool (so it may have been closed by the server meanwhile).
     reused: bool,
     /// A file transfer on it has not been seen to the end: the server's reply to it is
@@ -213,6 +237,8 @@ pub(super) async fn connect(
         idle: Mutex::new(vec![first]),
         slots: Arc::new(Semaphore::new(limit)),
         limit: AtomicUsize::new(limit),
+        streams: Arc::new(Semaphore::new(stream_limit(limit))),
+        stream_limit: AtomicUsize::new(stream_limit(limit)),
     });
     Ok((Ftp { settings, pool }, RemotePath::new(home)))
 }
@@ -366,18 +392,30 @@ type Operation<T> = dyn for<'a> Fn(&'a mut Connection) -> Pin<Box<dyn Future<Out
 
 impl Ftp {
     /// Take a connection from the pool, or open a new one (waiting while the pool's
-    /// limit is in use). If the server refuses a new one while others are open, the
-    /// limit is lowered for the rest of the session and this waits for one of those.
-    async fn lease(&self) -> Result<Lease, String> {
+    /// limit is in use; a [`Use::Stream`] first waits for the transfers' share). If the
+    /// server refuses a new one while others are open, the limit is lowered for the rest
+    /// of the session and this waits for one of those.
+    async fn lease(&self, use_: Use) -> Result<Lease, String> {
         let host = &self.settings.host;
         loop {
+            // The transfers' share first, so a transfer waiting for it holds no slot a
+            // listing could have.
+            let stream = match use_ {
+                Use::Command => None,
+                Use::Stream => Some(
+                    Arc::clone(&self.pool.streams)
+                        .acquire_owned()
+                        .await
+                        .map_err(|error| error.to_string())?,
+                ),
+            };
             let slot = Arc::clone(&self.pool.slots)
                 .acquire_owned()
                 .await
                 .map_err(|error| error.to_string())?;
             let idle = self.pool.idle.lock().ok().and_then(|mut idle| idle.pop());
             if let Some(connection) = idle {
-                return Ok(self.lease_of(connection, slot, true));
+                return Ok(self.lease_of(connection, slot, stream, true));
             }
             let limit = self.pool.limit.load(Ordering::Relaxed);
             // Counting this one, which already holds its slot.
@@ -389,13 +427,21 @@ impl Ftp {
                         "opened connection {number} (of at most {limit}) to {host} in {:.2} s",
                         opening.elapsed().as_secs_f64()
                     );
-                    return Ok(self.lease_of(connection, slot, false));
+                    return Ok(self.lease_of(connection, slot, stream, false));
                 }
                 // Others are open, so the server is there: it most likely allows no more
                 // connections from one client. Do with fewer from now on.
                 Err(error) if number > 1 => {
                     slot.forget();
                     let lower = self.pool.limit.fetch_sub(1, Ordering::Relaxed) - 1;
+                    // The transfers' share shrinks with it, still leaving the browsing
+                    // connections, when this is a transfer's (whose place it gives up).
+                    if let Some(stream) = stream
+                        && self.pool.stream_limit.load(Ordering::Relaxed) > stream_limit(lower)
+                    {
+                        stream.forget();
+                        self.pool.stream_limit.fetch_sub(1, Ordering::Relaxed);
+                    }
                     tracing::warn!(
                         "{host} refused connection {number} ({error}); using at most {lower} \
                          from now on"
@@ -412,11 +458,18 @@ impl Ftp {
     }
 
     /// A lease of `connection`, holding `slot`.
-    fn lease_of(&self, connection: Connection, slot: OwnedSemaphorePermit, reused: bool) -> Lease {
+    fn lease_of(
+        &self,
+        connection: Connection,
+        slot: OwnedSemaphorePermit,
+        stream: Option<OwnedSemaphorePermit>,
+        reused: bool,
+    ) -> Lease {
         Lease {
             connection: Some(connection),
             pool: Arc::clone(&self.pool),
             _slot: slot,
+            _stream: stream,
             reused,
             owes_reply: false,
         }
@@ -429,9 +482,19 @@ impl Ftp {
     ///
     /// * `what` - Describes the operation for error messages, e.g. "cannot delete x"
     async fn run<T>(&self, what: &str, operation: &Operation<T>) -> Result<T, String> {
+        self.run_as(Use::Command, what, operation).await
+    }
+
+    /// [`Self::run`], on a connection leased for `use_`.
+    async fn run_as<T>(
+        &self,
+        use_: Use,
+        what: &str,
+        operation: &Operation<T>,
+    ) -> Result<T, String> {
         loop {
             let mut lease = self
-                .lease()
+                .lease(use_)
                 .await
                 .map_err(|error| format!("{what}: {error}"))?;
             match operation(lease.connection()).await {
@@ -573,12 +636,12 @@ impl Ftp {
         offset: u64,
     ) -> Result<RemoteReader, String> {
         let text = path_text(path);
-        let mut lease = self.lease().await?;
+        let mut lease = self.lease(Use::Stream).await?;
         let stream = match start_download(lease.connection(), text.clone(), offset).await {
             Ok(stream) => stream,
             Err(error) if lease.reused && is_broken(&error) => {
                 lease.discard();
-                lease = self.lease().await?;
+                lease = self.lease(Use::Stream).await?;
                 start_download(lease.connection(), text.clone(), offset)
                     .await
                     .map_err(|error| crate::i18n::cannot("open", &text, describe(&error)))?
@@ -599,12 +662,12 @@ impl Ftp {
         offset: u64,
     ) -> Result<RemoteWriter, String> {
         let text = path_text(path);
-        let mut lease = self.lease().await?;
+        let mut lease = self.lease(Use::Stream).await?;
         let stream = match start_upload(lease.connection(), text.clone(), offset).await {
             Ok(stream) => stream,
             Err(error) if lease.reused && is_broken(&error) => {
                 lease.discard();
-                lease = self.lease().await?;
+                lease = self.lease(Use::Stream).await?;
                 start_upload(lease.connection(), text.clone(), offset)
                     .await
                     .map_err(|error| crate::i18n::cannot("write", &text, describe(&error)))?
@@ -720,8 +783,9 @@ impl Ftp {
         }
         let text = path_text(path);
         let what = crate::i18n::cannot_bare("read", &text);
+        // The server reads the whole file for it: as long as a transfer, so leased as one.
         let answer = self
-            .run(&what, &move |connection| {
+            .run_as(Use::Stream, &what, &move |connection| {
                 let path = text.clone();
                 Box::pin(async move {
                     let chosen = connection
@@ -1194,6 +1258,38 @@ mod tests {
             .expect("the second download");
         assert_eq!(read, FILE);
         assert_eq!(connections.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn transfers_leave_the_browsing_connections() {
+        assert_eq!(stream_limit(10), 10 - BROWSING_CONNECTIONS);
+        // However few the server allows, a transfer can still run.
+        assert_eq!(stream_limit(2), 1);
+        assert_eq!(stream_limit(1), 1);
+    }
+
+    #[tokio::test]
+    async fn a_listing_is_not_held_up_by_transfers_using_their_share() {
+        let (port, _) = server_losing_first_reply().await;
+        let ftp = connect_to(port).await;
+        let path = RemotePath::new("/file");
+        let share = ftp.pool.stream_limit.load(Ordering::Relaxed);
+        // Downloads under way on every connection transfers may have.
+        let mut readers = Vec::new();
+        for _ in 0..share {
+            readers.push(ftp.open_at(&path, 0).await.expect("open"));
+        }
+        // One more waits for one of them to end...
+        let more = tokio::time::timeout(Duration::from_millis(300), ftp.open_at(&path, 0)).await;
+        assert!(more.is_err(), "a transfer went past the transfers' share");
+        // ...while a command (here a change of folder) is answered at once.
+        let command = tokio::time::timeout(
+            Duration::from_secs(10),
+            ftp.leads_to_folder(&RemotePath::new("/folder")),
+        )
+        .await;
+        assert!(command.is_ok(), "the command waited for a transfer to end");
+        drop(readers);
     }
 
     #[tokio::test]

@@ -1701,6 +1701,83 @@ async fn a_large_file_uploaded_to_sftp_is_copied_in_parts() {
     assert!(removed.is_complete(), "clean up: {removed:?}");
 }
 
+/// A folder uploaded in parts: its large file is copied in parts, its small one whole;
+/// both come out the same as here.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs test servers; see scripts/test-site-to-site.sh"]
+async fn a_folder_copied_in_parts_splits_its_large_files() {
+    // Arrange: a folder with a large file and a small one.
+    let server = Server::from_env("SHUTTLESCP_TEST_SSH_SHELL");
+    let remote = server.connect().await;
+    let temp = tempfile::tempdir().expect("temp dir");
+    let folder = temp.path().join("parts-folder");
+    std::fs::create_dir(&folder).expect("folder");
+    let big = big_local_file(&folder, "big.bin");
+    std::fs::write(folder.join("small.txt"), b"copied whole").expect("small file");
+    let mut upload = job(
+        JobKind::Copy,
+        Side::Local,
+        vec![SidePath::Local(folder.clone())],
+        SidePath::Remote(server.dir.clone()),
+    );
+    upload.split = true;
+
+    // Act
+    let seen = Arc::new(Mutex::new((false, false, Vec::new())));
+    let events = Arc::clone(&seen);
+    let summary = run(
+        upload,
+        Some(remote.clone()),
+        None,
+        CancelFlag::default(),
+        move |event| {
+            let mut events = events.lock().expect("lock");
+            match event {
+                TransferEvent::Parts { .. } => events.0 = true,
+                TransferEvent::PartsChecked { .. } => events.1 = true,
+                TransferEvent::ItemFinished {
+                    outcome: ItemOutcome::Failed(error),
+                    ..
+                } => events.2.push(error),
+                _ => {}
+            }
+        },
+    )
+    .await;
+
+    // Assert
+    let (in_parts, checked, failures) = seen.lock().expect("lock").clone();
+    assert!(
+        summary.is_complete(),
+        "upload: {summary:?}, failed: {failures:?}"
+    );
+    assert!(in_parts && checked, "the large file was copied in parts");
+    let there = server.dir.join("parts-folder");
+    let here = shuttlescp_core::checksum::local_sha256(big)
+        .await
+        .expect("checksum");
+    let big_there = remote
+        .sha256(&there.join("big.bin"))
+        .await
+        .expect("checksum on the server");
+    assert_eq!(big_there, here);
+    let listed = remote.list_dir(&there).await.expect("list");
+    let mut names: Vec<String> = listed
+        .iter()
+        .map(|entry| entry.name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["big.bin", "small.txt"], "nothing else left");
+    let remove = job(
+        JobKind::Delete,
+        Side::Remote,
+        vec![SidePath::Remote(there)],
+        SidePath::Remote(server.dir.clone()),
+    );
+    let (removed, _) = run_job(remove, &remote, None).await;
+    assert!(removed.is_complete(), "clean up: {removed:?}");
+}
+
 /// Write a file of just over 1 GiB, large enough to copy in parts, in chunks that keep
 /// the pattern's place.
 fn big_local_file(dir: &Path, name: &str) -> PathBuf {

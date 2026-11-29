@@ -562,8 +562,10 @@ fn menu_name(peer: &Peer) -> String {
 }
 
 /// Whether the menu offers copying the selection in parts: a copy from this pane to
-/// the other is faster in parts ([`transfer::faster_in_parts`]), and at least one
-/// selected file is large enough to be split (folders do not count, see
+/// the other is faster in parts ([`transfer::faster_in_parts`]), and a selected file
+/// is large enough to be split, or a folder is selected. A listing does not say how
+/// large the files inside a folder are, so it is offered for any folder: the copy then
+/// splits those large enough and copies the rest whole (see
 /// `docs/design/split-downloads.md`).
 ///
 /// # Arguments
@@ -575,9 +577,10 @@ fn offers_parts(
     selected: impl IntoIterator<Item = (EntryKind, u64)>,
 ) -> bool {
     transfer::faster_in_parts(from, to)
-        && selected
-            .into_iter()
-            .any(|(kind, size)| kind == EntryKind::File && size >= transfer::SPLIT_FROM)
+        && selected.into_iter().any(|(kind, size)| match kind {
+            EntryKind::Directory => true,
+            EntryKind::File => size >= transfer::SPLIT_FROM,
+        })
 }
 
 /// Mark the menu's multi-part item, labelled `label`, so it stands out as a different
@@ -2973,16 +2976,20 @@ mod tests {
         use PartsHost::{Ftp, Sftp, ThisComputer};
         let big = (EntryKind::File, transfer::SPLIT_FROM);
         let small = (EntryKind::File, transfer::SPLIT_FROM - 1);
-        let folder = (EntryKind::Directory, transfer::SPLIT_FROM * 4);
+        // A listing gives a folder the size of its own entry, not of what it holds.
+        let folder = (EntryKind::Directory, 4096);
         // A large file among others is enough: a download from FTP, an upload to SFTP.
-        assert!(offers_parts(Ftp, ThisComputer, [small, big, folder]));
+        assert!(offers_parts(Ftp, ThisComputer, [small, big]));
         assert!(offers_parts(ThisComputer, Sftp, [big]));
-        // Small files and folders, however large, are not.
-        assert!(!offers_parts(Ftp, ThisComputer, [small, folder]));
+        // So is a folder, which may hold large files.
+        assert!(offers_parts(Ftp, ThisComputer, [small, folder]));
+        assert!(offers_parts(Ftp, Sftp, [folder]));
+        // Small files alone are not.
+        assert!(!offers_parts(Ftp, ThisComputer, [small]));
         assert!(!offers_parts(Ftp, ThisComputer, []));
         // Nor where parts would not be faster (or could not be written).
-        assert!(!offers_parts(Sftp, ThisComputer, [big]));
-        assert!(!offers_parts(ThisComputer, Ftp, [big]));
+        assert!(!offers_parts(Sftp, ThisComputer, [big, folder]));
+        assert!(!offers_parts(ThisComputer, Ftp, [big, folder]));
     }
     use shuttlescp_core::path::RemotePath;
 
