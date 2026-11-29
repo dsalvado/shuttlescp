@@ -17,6 +17,7 @@
 //! Every job runs as its own async task, so several jobs proceed side by side. All jobs to
 //! one server share its single SSH connection.
 
+mod bandwidth;
 mod change;
 mod copy;
 mod endpoint;
@@ -35,6 +36,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
+pub use bandwidth::{Bandwidth, Direction, SpeedWatch, Speeds};
 pub use copy::{PartsHost, SPLIT_FROM, SplitRecords, faster_in_parts};
 pub use meter::{RateMeter, fraction, percent};
 pub use ops::{
@@ -750,6 +752,9 @@ pub struct CancelFlag {
     /// The limit on files copied at once that the job shares with every other one;
     /// `None` for no shared limit.
     places: Option<Arc<FilePlaces>>,
+    /// The speed limits that the job shares with every other one, and the count of
+    /// bytes moved; `None` for no limit.
+    bandwidth: Option<Arc<Bandwidth>>,
     /// Where copies in parts record how far they have got, to be continued after the
     /// app was closed; `None` keeps that for the job's run only.
     split_records: Option<Arc<SplitRecords>>,
@@ -816,6 +821,34 @@ impl CancelFlag {
     /// The shared limit, if the job has one.
     pub(super) fn places(&self) -> Option<&Arc<FilePlaces>> {
         self.places.as_ref()
+    }
+
+    /// Copy within these shared speed limits, counting the bytes moved in them.
+    ///
+    /// # Arguments
+    ///
+    /// * `bandwidth` - The limits, shared by every job
+    #[must_use]
+    pub fn with_bandwidth(mut self, bandwidth: Arc<Bandwidth>) -> Self {
+        self.bandwidth = Some(bandwidth);
+        self
+    }
+
+    /// How much a copy going `direction` should read at a time, at most `usual` (less
+    /// under a low speed limit, see [`Bandwidth::chunk`]).
+    pub(super) fn chunk(&self, direction: Option<Direction>, usual: usize) -> usize {
+        self.bandwidth
+            .as_ref()
+            .map_or(usual, |bandwidth| bandwidth.chunk(direction, usual))
+    }
+
+    /// Count `bytes` this file just moved `direction` in the shared speed limits, and
+    /// wait as long as they ask, unless the file (or the job) is asked to end first.
+    pub(super) async fn throttle(&self, id: usize, direction: Option<Direction>, bytes: u64) {
+        if let Some(bandwidth) = &self.bandwidth {
+            self.unless_ended(id, bandwidth.take(direction, bytes))
+                .await;
+        }
     }
 
     /// Record how far copies in parts have got in `records` (shared by every job), so

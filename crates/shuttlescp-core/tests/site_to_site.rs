@@ -26,8 +26,8 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use shuttlescp_core::transfer::{
-    CancelFlag, FilePlaces, ItemOutcome, Job, JobKind, JobSummary, Side, SplitRecords,
-    TransferEvent, Verification, Verify, run,
+    Bandwidth, CancelFlag, Direction, FilePlaces, ItemOutcome, Job, JobKind, JobSummary, Side,
+    SplitRecords, TransferEvent, Verification, Verify, run,
 };
 
 /// A test server, from `SHUTTLESCP_TEST_SFTP` or `SHUTTLESCP_TEST_FTP`.
@@ -1986,5 +1986,77 @@ async fn a_raised_file_takes_the_place_of_another_jobs_file() {
             .expect("checksum");
         assert_eq!(sum.expect("checksum on the server"), here);
     }
+    assert!(removed.is_complete(), "clean up: {removed:?}");
+}
+
+/// The speed limits slow uploads and downloads apart, count the bytes moved each way,
+/// and leave the copies whole.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs test servers; see scripts/test-site-to-site.sh"]
+async fn speed_limits_slow_uploads_and_downloads_apart() {
+    // Arrange: 4 MiB, at most 2 MiB/s up and 1 MiB/s down.
+    const MIB: u64 = 1024 * 1024;
+    let server = Server::from_env("SHUTTLESCP_TEST_SSH_SHELL");
+    let remote = server.connect().await;
+    let temp = tempfile::tempdir().expect("temp dir");
+    let local = temp.path().join("limited-speed.bin");
+    let bytes: Vec<u8> = (0..4 * MIB).map(|at| (at % 251) as u8).collect();
+    std::fs::write(&local, &bytes).expect("write");
+    let bandwidth = Arc::new(Bandwidth::new());
+    bandwidth.set_limit(Direction::Up, Some(2 * MIB));
+    bandwidth.set_limit(Direction::Down, Some(MIB));
+    let limited = || CancelFlag::default().with_bandwidth(Arc::clone(&bandwidth));
+    let down = temp.path().join("down");
+    std::fs::create_dir(&down).expect("create");
+    let on_server = SidePath::Remote(server.dir.join("limited-speed.bin"));
+
+    // Act
+    let started = std::time::Instant::now();
+    let upload = job(
+        JobKind::Copy,
+        Side::Local,
+        vec![SidePath::Local(local)],
+        SidePath::Remote(server.dir.clone()),
+    );
+    let up = run(upload, Some(remote.clone()), None, limited(), |_| {}).await;
+    let up_took = started.elapsed();
+    let started = std::time::Instant::now();
+    let download = job(
+        JobKind::Copy,
+        Side::Remote,
+        vec![on_server.clone()],
+        SidePath::Local(down.clone()),
+    );
+    let got = run(download, Some(remote.clone()), None, limited(), |_| {}).await;
+    let down_took = started.elapsed();
+    let remove = job(
+        JobKind::Delete,
+        Side::Remote,
+        vec![on_server.clone()],
+        on_server,
+    );
+    let (removed, _) = run_job(remove, &remote, None).await;
+
+    // Assert: about 2 s up and 4 s down (a new allowance starts empty, so not less),
+    // every byte counted, and the copy whole.
+    assert!(up.is_complete(), "upload: {up:?}");
+    assert!(got.is_complete(), "download: {got:?}");
+    assert!(
+        up_took >= Duration::from_millis(1900),
+        "upload took {up_took:?}"
+    );
+    assert!(
+        down_took >= Duration::from_millis(3900),
+        "download took {down_took:?}"
+    );
+    assert!(
+        down_took < Duration::from_secs(8),
+        "download took {down_took:?}"
+    );
+    // The check after copying may read the file again on the server; that isn't
+    // a transfer, so nothing more than the file is counted.
+    assert_eq!(bandwidth.moved(), (4 * MIB, 4 * MIB));
+    let copied = std::fs::read(down.join("limited-speed.bin")).expect("read");
+    assert!(copied == bytes, "the download differs");
     assert!(removed.is_complete(), "clean up: {removed:?}");
 }

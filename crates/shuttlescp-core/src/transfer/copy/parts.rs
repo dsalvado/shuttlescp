@@ -920,6 +920,7 @@ async fn copy_stretch(
         .ok_or_else(|| ended(cancel, item, 0))?
         .map_err(Unfinished::Partway)?;
     let mut buffer = vec![0; CHUNK_BYTES];
+    let direction = Endpoint::direction(src, dst);
     let mut recorded = Instant::now();
     loop {
         // A poisoned lock (a panic elsewhere) ends the part here; the check that the
@@ -947,7 +948,9 @@ async fn copy_stretch(
             return Err(Unfinished::End(FileEnd::Held(0)));
         }
         // Only up to the end of this part; usize, as a chunk is small.
-        let wanted = usize::try_from(end - *at).map_or(CHUNK_BYTES, |left| left.min(CHUNK_BYTES));
+        // Less at a time under a low speed limit (it may change while copying).
+        let chunk = cancel.chunk(direction, CHUNK_BYTES);
+        let wanted = usize::try_from(end - *at).map_or(chunk, |left| left.min(chunk));
         let read = match cancel
             .unless_ended(item.id, reader.read(&mut buffer[..wanted]))
             .await
@@ -988,6 +991,7 @@ async fn copy_stretch(
             record(*at, hasher);
             recorded = Instant::now();
         }
+        cancel.throttle(item.id, direction, read as u64).await;
     }
     // Stops reading here, before the source's end: for FTP that closes the connection,
     // as the server is still sending the rest of the file.

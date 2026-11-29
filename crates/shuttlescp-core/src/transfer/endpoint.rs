@@ -13,6 +13,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite};
 use crate::checksum::{Checksum, local_range_sha256, local_sha256, sha256_of};
 use crate::path::{RemotePath, SidePath};
 use crate::remote::{Remote, RemoteMeta};
+use crate::transfer::Direction;
 
 /// What a walk needs to know about a file or folder.
 #[derive(Debug, Clone)]
@@ -45,6 +46,17 @@ pub(super) type Reader = Pin<Box<dyn AsyncRead + Send>>;
 pub(super) type Writer = Pin<Box<dyn AsyncWrite + Send>>;
 
 impl Endpoint {
+    /// Which way a copy from `src` to `dst` moves bytes, for the speed limits: from a
+    /// server is a download (to another server too), to one an upload. `None` for a
+    /// copy on this computer.
+    pub(super) fn direction(src: &Self, dst: &Self) -> Option<Direction> {
+        match (src, dst) {
+            (Self::Remote(_), _) => Some(Direction::Down),
+            (Self::Local, Self::Remote(_)) => Some(Direction::Up),
+            (Self::Local, Self::Local) => None,
+        }
+    }
+
     /// The endpoint for files on the server if `remote` is given, otherwise local.
     pub(super) fn of(remote: Option<&Remote>) -> Self {
         remote.map_or(Self::Local, |remote| Self::Remote(remote.clone()))

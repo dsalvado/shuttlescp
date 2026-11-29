@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::logging::LogLevel;
-use crate::transfer::{DEFAULT_READ_BACK_UP_TO, Verify};
+use crate::transfer::{DEFAULT_READ_BACK_UP_TO, Direction, Verify};
 
 /// Error raised while loading or saving the configuration file.
 #[derive(Debug, Error)]
@@ -131,6 +131,13 @@ pub const DEFAULT_TRANSFER_LIMIT: u32 = 10;
 /// The highest transfer limit that can be set.
 pub const MAX_TRANSFER_LIMIT: u32 = 99;
 
+/// A speed limit's number until the user picks one, in KiB a second (10 MiB/s).
+pub const DEFAULT_SPEED_LIMIT_KIB: u32 = 10 * 1024;
+/// The lowest speed limit that can be set, in KiB a second (0.1 MiB/s, roughly).
+pub const MIN_SPEED_LIMIT_KIB: u32 = 100;
+/// The highest speed limit that can be set, in KiB a second (10 000 MiB/s).
+pub const MAX_SPEED_LIMIT_KIB: u32 = 10_000 * 1024;
+
 /// Persisted user preferences.
 // `#[serde(default)]` fills fields missing from older files from `Config::default()`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,6 +161,19 @@ pub struct Config {
     /// Most transfers running at once while `limit_transfers` is on; kept while it is
     /// off, for when it is turned on again.
     transfer_limit: u32,
+    /// Limit how fast files are downloaded (see `download_limit`).
+    limit_downloads: bool,
+    /// Most KiB a second downloaded while `limit_downloads` is on; kept while it is
+    /// off, for when it is turned on again.
+    download_limit: u32,
+    /// Limit how fast files are uploaded (see `upload_limit`).
+    limit_uploads: bool,
+    /// Most KiB a second uploaded while `limit_uploads` is on (kept while off).
+    upload_limit: u32,
+    /// The fastest download speed seen, bytes a second, shown to help pick a limit.
+    fastest_download: u64,
+    /// The fastest upload speed seen, bytes a second.
+    fastest_upload: u64,
     /// Main window size when the app was last closed (its normal size, even if it was
     /// maximized then); `None` until the app has been closed once.
     window_size: Option<WindowSize>,
@@ -186,6 +206,12 @@ impl Default for Config {
             language: String::from(DEFAULT_LANGUAGE),
             limit_transfers: false,
             transfer_limit: DEFAULT_TRANSFER_LIMIT,
+            limit_downloads: false,
+            download_limit: DEFAULT_SPEED_LIMIT_KIB,
+            limit_uploads: false,
+            upload_limit: DEFAULT_SPEED_LIMIT_KIB,
+            fastest_download: 0,
+            fastest_upload: 0,
             window_size: None,
             window_maximized: false,
             check_for_updates: true,
@@ -508,6 +534,50 @@ impl Config {
         self.transfer_limit = number.clamp(1, MAX_TRANSFER_LIMIT);
     }
 
+    /// The most bytes a second that may move `direction`: `None` for no limit.
+    pub fn speed_limit(&self, direction: Direction) -> Option<u64> {
+        let limited = match direction {
+            Direction::Down => self.limit_downloads,
+            Direction::Up => self.limit_uploads,
+        };
+        limited.then(|| u64::from(self.speed_limit_kib(direction)) * 1024)
+    }
+
+    /// A speed limit's number in KiB a second, whether the limit is on or not (within
+    /// [`MIN_SPEED_LIMIT_KIB`] and [`MAX_SPEED_LIMIT_KIB`], whatever the file says).
+    pub fn speed_limit_kib(&self, direction: Direction) -> u32 {
+        match direction {
+            Direction::Down => self.download_limit,
+            Direction::Up => self.upload_limit,
+        }
+        .clamp(MIN_SPEED_LIMIT_KIB, MAX_SPEED_LIMIT_KIB)
+    }
+
+    /// Change a speed limit (call [`Config::save`] to persist).
+    ///
+    /// # Arguments
+    ///
+    /// * `direction` - Downloads or uploads
+    /// * `limited` - Whether to limit them at all
+    /// * `kib` - Most KiB a second when limited
+    pub fn set_speed_limit(&mut self, direction: Direction, limited: bool, kib: u32) {
+        let kib = kib.clamp(MIN_SPEED_LIMIT_KIB, MAX_SPEED_LIMIT_KIB);
+        match direction {
+            Direction::Down => (self.limit_downloads, self.download_limit) = (limited, kib),
+            Direction::Up => (self.limit_uploads, self.upload_limit) = (limited, kib),
+        }
+    }
+
+    /// The fastest speeds seen, bytes a second: (downloads, uploads).
+    pub fn fastest_speeds(&self) -> (u64, u64) {
+        (self.fastest_download, self.fastest_upload)
+    }
+
+    /// Remember the fastest speeds seen (call [`Config::save`] to persist).
+    pub fn set_fastest_speeds(&mut self, down: u64, up: u64) {
+        (self.fastest_download, self.fastest_upload) = (down, up);
+    }
+
     /// How the Preferences say copies are checked (each site may make it stricter, see
     /// [`Verify::for_sites`]).
     pub fn verify(&self) -> Verify {
@@ -663,6 +733,9 @@ mod tests {
         config.set_window_maximized(true);
         config.set_hide_finished_files(false);
         config.set_transfer_limit(true, 4);
+        config.set_speed_limit(Direction::Down, true, 2048);
+        config.set_speed_limit(Direction::Up, false, 512);
+        config.set_fastest_speeds(11 * 1024 * 1024, 300_000);
         config.set_language("fr-FR");
         config.set_verify(Verify {
             enabled: false,
@@ -693,6 +766,12 @@ mod tests {
         // Transfers are not limited until the user says so; the number starts at 10.
         assert_eq!(loaded.transfer_limit(), None);
         assert_eq!(loaded.transfer_limit_number(), DEFAULT_TRANSFER_LIMIT);
+        // Nor slowed down; each speed limit's number starts at 10 MiB/s.
+        for direction in [Direction::Down, Direction::Up] {
+            assert_eq!(loaded.speed_limit(direction), None);
+            assert_eq!(loaded.speed_limit_kib(direction), DEFAULT_SPEED_LIMIT_KIB);
+        }
+        assert_eq!(loaded.fastest_speeds(), (0, 0));
         // English until the user picks another language.
         assert_eq!(loaded.language(), DEFAULT_LANGUAGE);
         // Every file pane column shows until the user hides one.

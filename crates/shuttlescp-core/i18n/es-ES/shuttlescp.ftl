@@ -17,6 +17,8 @@ preferences-restart = Reinicie { -app-name } para usar el nuevo idioma.
 status-transfers-unlimited = Archivos: sin límite
 status-transfers-limited = Archivos: { $running } de { $limit }
 status-transfers-waiting = { $count } en espera
+status-speed-down = ↓ { $speed }
+status-speed-up = ↑ { $speed }
 status-transfers-file-uses = { $name }: { $count ->
     [one] 1 conexión
    *[other] { $count } conexiones
@@ -145,7 +147,7 @@ this-computer-title = Este equipo · { $name }
 this-computer = este equipo
 status-connected = Conectado a { $name }
 status-connected-pair = Conectado a { $left } y { $right }
-status-transfers-tooltip = Archivos copiados a la vez, en todas las conexiones. Haz clic para limitarlos.
+status-transfers-tooltip = Archivos copiados a la vez, en todas las conexiones, y la velocidad en cada sentido. Haz clic para limitarlos.
 status-log-level = Nivel de registro: { $level }
 session-activity = Transferencias en curso
 session-close = Desconectar y cerrar esta sesión
@@ -171,6 +173,12 @@ limit-title = Archivos copiados a la vez
 limit-unlimited = Sin límite
 limit-at-most = Como máximo
 limit-hint = En todas las conexiones. Los demás archivos esperan su turno, primero la transferencia más antigua.
+limit-download-title = Velocidad de descarga
+limit-upload-title = Velocidad de subida
+limit-speed-unit = MiB/s
+limit-fastest = La más rápida vista: { $speed }
+limit-fastest-none = La más rápida vista: aún sin medir
+limit-speed-hint = En todas las transferencias. Una copia entre dos servidores cuenta como descarga.
 
 relay-tooltip = Los archivos copiados entre los dos servidores pasan por este equipo
 relay-to-right = Copiando del servidor de la izquierda al de la derecha

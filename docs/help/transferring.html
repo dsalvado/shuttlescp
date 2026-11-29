@@ -147,6 +147,21 @@ once</span> (under <span class="ui">Advanced</span> in the Login dialog), for se
 refuse many connections, and <span class="ui">Parts per file</span> for <a
 href="#parts">large files in parts</a>.</p>
 
+<h2 id="speed">How fast</h2>
+<p>While files move, the status bar also shows the speed each way, like <span
+class="ui">↓ 6.7 MiB/s</span> downloading and <span class="ui">↑ 0.3 MiB/s</span>
+uploading, over all your transfers. To leave room on your connection for other things,
+click <span class="ui">Files:</span> and set <span class="ui">Download speed</span> or
+<span class="ui">Upload speed</span> to <span class="ui">At most</span> a number of MiB a
+second. The limit is shared by every transfer and every part of a Multi-part copy, and a
+change applies at once, to transfers already running too. A copy between two servers
+counts as a download, as its bytes come in to this computer first.</p>
+<p>Under each limit, <span class="ui">Fastest seen</span> is the highest speed measured
+that way so far (over three seconds, so a short burst doesn't count), and it is kept
+between runs. ShuttleSCP can't know your connection's real top speed without a speed test,
+so this is a guide: to keep half of your download speed free, set the limit to about half
+of it.</p>
+
 <h2 id="parts">Large files in parts</h2>
 <p>Many FTP servers limit how fast each connection goes, and over SFTP one file uses only
 part of what the network can carry. A large file then goes much faster in parts, each

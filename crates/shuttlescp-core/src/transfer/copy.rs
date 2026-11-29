@@ -1387,6 +1387,7 @@ async fn copy_contents(
     // flight, and measured site to site (2026-10, 25 ms each way) a queue made copies
     // about 10% slower. See the live_relay_speed test.
     let mut buffer = vec![0; CHUNK_BYTES];
+    let direction = Endpoint::direction(src, dst);
     let mut done = offset;
     if offset > 0 {
         sink(TransferEvent::Resumed {
@@ -1420,7 +1421,12 @@ async fn copy_contents(
             sink(TransferEvent::Progress { id: item.id, done });
             return Err(Unfinished::End(FileEnd::Held(done)));
         }
-        let read = match cancel.unless_ended(item.id, reader.read(&mut buffer)).await {
+        // Less at a time under a low speed limit (it may change while copying).
+        let wanted = cancel.chunk(direction, CHUNK_BYTES);
+        let read = match cancel
+            .unless_ended(item.id, reader.read(&mut buffer[..wanted]))
+            .await
+        {
             // Asked to end: the checks above end the copy the way that was asked.
             None => continue,
             Some(Ok(read)) => read,
@@ -1449,6 +1455,7 @@ async fn copy_contents(
             sink(TransferEvent::Progress { id: item.id, done });
             reported = Instant::now();
         }
+        cancel.throttle(item.id, direction, read as u64).await;
     }
     // Waits for the last writes to be acknowledged and closes the file.
     writer

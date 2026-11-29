@@ -29,6 +29,8 @@ preferences-restart = Restart { -app-name } to use the new language.
 status-transfers-unlimited = Files: unlimited
 status-transfers-limited = Files: { $running } of { $limit }
 status-transfers-waiting = { $count } waiting
+status-speed-down = ↓ { $speed }
+status-speed-up = ↑ { $speed }
 status-transfers-file-uses = { $name }: { $count ->
     [one] 1 connection
    *[other] { $count } connections
@@ -187,7 +189,7 @@ this-computer-title = This computer · { $name }
 this-computer = this computer
 status-connected = Connected to { $name }
 status-connected-pair = Connected to { $left } and { $right }
-status-transfers-tooltip = Files copied at once, over all connections. Click to limit them.
+status-transfers-tooltip = Files copied at once, over all connections, and the speed each way. Click to limit them.
 # $level: Error, Warn, Info, Debug or Trace (not translated).
 status-log-level = Log level: { $level }
 session-activity = Transfers running
@@ -218,6 +220,12 @@ limit-title = Files copied at once
 limit-unlimited = Unlimited
 limit-at-most = At most
 limit-hint = Over all connections. Other files wait their turn, oldest transfer first.
+limit-download-title = Download speed
+limit-upload-title = Upload speed
+limit-speed-unit = MiB/s
+limit-fastest = Fastest seen: { $speed }
+limit-fastest-none = Fastest seen: not yet measured
+limit-speed-hint = Over all transfers. A copy between two servers counts as a download.
 
 ## Site to site: the picture between the two panes (session.rs).
 

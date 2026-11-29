@@ -27,8 +27,8 @@ use shuttlescp_core::pending::{PendingJob, PendingTransfers};
 use shuttlescp_core::remote::Remote;
 use shuttlescp_core::sites::{SiteVerify, new_site_id};
 use shuttlescp_core::transfer::{
-    self, CancelFlag, FilePlaces, ItemKind, ItemOutcome, Job, JobKind, JobSummary, PartProgress,
-    PlanItem, RateMeter, Side, TransferEvent, Verification, Verify,
+    self, Bandwidth, CancelFlag, FilePlaces, ItemKind, ItemOutcome, Job, JobKind, JobSummary,
+    PartProgress, PlanItem, RateMeter, Side, TransferEvent, Verification, Verify,
 };
 
 use crate::conflict_dialog;
@@ -540,6 +540,8 @@ pub struct TransferPanel {
     next_shelf: u64,
     /// The limit on files copied at once, shared by every session.
     places: Arc<FilePlaces>,
+    /// The speed limits for downloads and uploads, shared by every session.
+    bandwidth: Arc<Bandwidth>,
     /// How the Preferences say copies are checked, shared by every session.
     verify: Rc<Cell<Verify>>,
 }
@@ -548,6 +550,8 @@ pub struct TransferPanel {
 pub struct TransferPanelInit {
     /// The limit on files copied at once, shared by every session.
     pub places: Arc<FilePlaces>,
+    /// The speed limits for downloads and uploads, shared by every session.
+    pub bandwidth: Arc<Bandwidth>,
     /// How the Preferences say copies are checked, shared by every session.
     pub verify: Rc<Cell<Verify>>,
     /// Where unfinished transfers are recorded (shared by all sessions).
@@ -625,6 +629,7 @@ impl Component for TransferPanel {
     ) -> ComponentParts<Self> {
         let TransferPanelInit {
             places,
+            bandwidth,
             verify,
             pending,
             hide_finished,
@@ -692,6 +697,7 @@ impl Component for TransferPanel {
             last_target_refresh: None,
             next_shelf: 0,
             places,
+            bandwidth,
             verify,
         };
         let (placeholder, banner, banner_text, list) = (
@@ -1054,10 +1060,12 @@ impl TransferPanel {
             }
             _ => None,
         };
-        // Its files wait for places within the limit shared by every job; its copies in
-        // parts record how far they got, to continue after the app was closed.
+        // Its files wait for places within the limit shared by every job, and copy
+        // within the shared speed limits; its copies in parts record how far they got,
+        // to continue after the app was closed.
         let cancel = CancelFlag::default()
             .with_places(Arc::clone(&self.places))
+            .with_bandwidth(Arc::clone(&self.bandwidth))
             .with_split_records(transfer::SplitRecords::shared());
         self.add_job(id, &job, pending_key, &cancel, route);
 

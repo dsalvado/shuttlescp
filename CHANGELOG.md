@@ -7,6 +7,15 @@ becomes its release notes on GitHub.
 
 ## [Unreleased]
 
+### Added
+
+- Speed limits for downloads and uploads, apart, in the status bar's Files panel: each
+  "Unlimited" or "At most" a number of MiB/s, shared by every transfer (and every part of
+  a Multi-part copy) and applied at once. A copy between two servers counts as a
+  download.
+- The status bar shows the speed each way while files move ("↓ 6.7 MiB/s"), and the
+  Files panel the fastest speed seen each way, as a guide for setting a limit.
+
 ## [0.29.0] - 2026-11-26
 
 ### Added
