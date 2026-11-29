@@ -141,11 +141,37 @@ of a long transfer.</p>
 class="ui">Unlimited</span>. With a limit, the other files wait their turn, the oldest
 transfer first. Lowering the limit pauses the files started last; they continue from their
 partial copies when there is room.</p>
-<p>To jump the queue, right-click a transfer that has files waiting and choose <span
-class="ui">Start now</span>. Each site also has its own <span class="ui">Files at
+<p>To jump the queue, right-click a transfer held up by the limit (or paused) and choose
+<span class="ui">Start now</span>; on a running transfer the same menu also has <span
+class="ui">Pause Transfer</span>. Each site also has its own <span class="ui">Files at
 once</span> (under <span class="ui">Advanced</span> in the Login dialog), for servers that
 refuse many connections, and <span class="ui">Parts per file</span> for <a
 href="#parts">large files in parts</a>.</p>
+
+<h2 id="when-done">Actions when complete</h2>
+<p>Some things can only be done once a transfer is over: renaming a folder while files are
+still being copied into it would break the copies not made yet. Right-click a running
+transfer; under <span class="ui">Actions when complete</span>:</p>
+<ul>
+  <li><span class="ui">Rename Folder…</span> (or <span class="ui">Rename File…</span>) gives
+    the copy a new name (a transfer of one file or folder). Spaces at the start and end of
+    the name are left out.</li>
+  <li><span class="ui">Set Permissions…</span> changes the copies' permissions, as the
+    Permissions dialog does, with what is inside them if you choose.</li>
+  <li><span class="ui">Delete the Source…</span> deletes the originals (a copy only; a move
+    deletes them anyway).</li>
+</ul>
+<p>The transfer's line turns yellow and says what waits, like <span class="ui">When
+complete: rename to “Movies 2026”</span>. Once every file has arrived (and has been
+checked), the actions run in that order: permissions, then deleting the source, then the
+rename. If some files fail, the actions wait for a retry to bring them. If a transfer
+finishes while you are still choosing, your choice runs as soon as you confirm it.</p>
+<p>Each action waiting is listed at the bottom of the same menu, under <span
+class="ui">Waiting to run</span>, as <span class="ui">Undo: rename folder to “Movies 2026”</span>
+and the like: choose it to give that action up (the copy is left as it is). The actions
+are kept with the transfer, so they come back when you resume it after closing the app;
+the Login dialog's <span class="ui">Unfinished</span> tab shows them under <span
+class="ui">When complete</span>. A sudo password is asked for again when they run.</p>
 
 <h2 id="speed">How fast</h2>
 <p>While files move, the status bar also shows the speed each way, like <span

@@ -353,6 +353,7 @@ job-cancel-paused = Annuler le transfert en pause
 job-pause = Pause : arrêter pour l'instant, en gardant ce qui est copié
 job-resume = Reprendre : continuer là où il a été mis en pause
 job-start-now = Démarrer maintenant
+job-pause-menu = Mettre le transfert en pause
 item-raise-priority = Augmenter la priorité
 job-retry = Réessayer : continuer là où il s'est arrêté
 job-remove = Retirer de la liste
@@ -427,6 +428,7 @@ login-unfinished-tab = Inachevés
 login-unfinished-tab-count = Inachevés ({ $count })
 login-unfinished-one-site = Cochez les transferts d'un seul site (ou d'une seule paire de sites) à la fois.
 login-unfinished-site-gone = Son site a été supprimé, il ne peut donc pas être repris. Abandonner l'oublie (supprimez les fichiers partiels à la main).
+login-unfinished-then-none = —
 login-unfinished-folder = { $folder } ({ $place })
 login-unfinished-what =
     { $kind ->
@@ -484,6 +486,7 @@ login-detail-transfer = Transfert :
 login-detail-from = De :
 login-detail-to = Vers :
 login-detail-saved = Enregistré :
+login-detail-then = Une fois terminé :
 login-discard-tooltip = Se connecter, supprimer les fichiers partiels des transferts cochés et les oublier
 login-resume-tooltip = Se connecter et continuer les transferts cochés là où ils se sont arrêtés
 login-show-at-startup = Afficher au démarrage
@@ -771,3 +774,37 @@ keyring-error-unsupported = l'enregistrement des mots de passe n'est pas encore 
 settings-error-invalid = paramètres non valides dans { $path } : { $reason }
 folder-error-into-itself = un dossier ne peut pas aller dans lui-même
 folder-error-exists = il existe déjà un dossier « { $folder } »
+
+## Actions when complete ("When Done" in the code): on a transfer's copies once every file has arrived.
+when-done-not-all = { $count ->
+        [one] 1 élément n’a pas été traité
+       *[other] { $count } éléments n’ont pas été traités
+    }
+when-done-menu = Actions une fois terminé
+when-done-permissions = Changer les permissions…
+when-done-delete-source = Supprimer la source…
+when-done-rename-title = Renommer une fois terminé
+when-done-rename-prompt = Nouveau nom pour { $name } une fois tous les fichiers arrivés :
+when-done-set = Définir
+when-done-delete-title = Supprimer la source une fois terminé
+when-done-delete-question = Supprimer { $subject } de { $place } une fois terminé ?
+when-done-delete-detail = Une fois tous les fichiers arrivés (et vérifiés), l’original est supprimé. Cette action est irréversible.
+when-done-line = Une fois terminé : { $actions }
+when-done-part-permissions = changer les permissions
+when-done-part-delete = supprimer la source
+when-done-part-rename = renommer en « { $name } »
+when-done-waiting = attend que tous les fichiers soient arrivés
+when-done-step-permissions = Une fois terminé : changement des permissions…
+when-done-step-delete = Une fois terminé : suppression de la source…
+when-done-step-rename = Une fois terminé : renommage…
+when-done-asking-sudo = Une fois terminé : en attente du mot de passe sudo
+when-done-finished = Une fois terminé : fait
+when-done-no-password = aucun mot de passe sudo n’a été donné
+when-done-failed = Échec de l’action de fin : { $reason }
+when-done-undo-permissions = Annuler : changer les permissions
+when-done-undo-delete = Annuler : supprimer la source
+when-done-waiting-title = En attente
+when-done-rename-folder = Renommer le dossier…
+when-done-rename-file = Renommer le fichier…
+when-done-undo-rename-folder = Annuler : renommer le dossier en « { $name } »
+when-done-undo-rename-file = Annuler : renommer le fichier en « { $name } »

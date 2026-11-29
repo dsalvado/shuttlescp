@@ -6,11 +6,14 @@
 //! on and which to turn off; a bit it leaves alone keeps each item's own value. That is
 //! a [`PermissionEdit`], applied to each item with [`apply`].
 
+use serde::{Deserialize, Serialize};
+
 use crate::path::SidePath;
 use crate::remote::{Change, CommandError, Remote, RunAs};
 
-/// What to change, the same for every item chosen.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// What to change, the same for every item chosen. Saved with a transfer's When Done
+/// actions (see [`crate::transfer::WhenDone`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionEdit {
     /// Permission bits to turn on.
     pub set: u32,
@@ -59,7 +62,8 @@ impl PermissionEdit {
 }
 
 /// Which items inside the chosen folders a permissions job changes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Scope {
     /// Files and folders.
     #[default]

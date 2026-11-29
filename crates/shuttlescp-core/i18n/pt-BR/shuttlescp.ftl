@@ -353,6 +353,7 @@ job-cancel-paused = Cancelar a transferência pausada
 job-pause = Pausar: parar por enquanto, mantendo o que foi copiado
 job-resume = Retomar: continuar de onde foi pausada
 job-start-now = Iniciar agora
+job-pause-menu = Pausar transferência
 item-raise-priority = Aumentar prioridade
 job-retry = Tentar de novo: continuar de onde parou
 job-remove = Remover da lista
@@ -427,6 +428,7 @@ login-unfinished-tab = Inacabadas
 login-unfinished-tab-count = Inacabadas ({ $count })
 login-unfinished-one-site = Marque transferências de um só site (ou de um só par de sites) por vez.
 login-unfinished-site-gone = O site dela foi excluído, então ela não pode ser retomada. Descartar a esquece (exclua os arquivos parciais manualmente).
+login-unfinished-then-none = —
 login-unfinished-folder = { $folder } ({ $place })
 login-unfinished-what =
     { $kind ->
@@ -484,6 +486,7 @@ login-detail-transfer = Transferência:
 login-detail-from = De:
 login-detail-to = Para:
 login-detail-saved = Salva:
+login-detail-then = Ao concluir:
 login-discard-tooltip = Entrar, excluir os arquivos parciais das transferências marcadas e esquecê-las
 login-resume-tooltip = Entrar e continuar as transferências marcadas de onde pararam
 login-show-at-startup = Mostrar ao iniciar
@@ -771,3 +774,37 @@ keyring-error-unsupported = salvar senhas ainda não é suportado neste sistema
 settings-error-invalid = configurações inválidas em { $path }: { $reason }
 folder-error-into-itself = uma pasta não pode ir para dentro de si mesma
 folder-error-exists = já existe uma pasta "{ $folder }"
+
+## Actions when complete ("When Done" in the code): on a transfer's copies once every file has arrived.
+when-done-not-all = { $count ->
+        [one] 1 item não foi concluído
+       *[other] { $count } itens não foram concluídos
+    }
+when-done-menu = Ações ao concluir
+when-done-permissions = Alterar permissões…
+when-done-delete-source = Excluir a origem…
+when-done-rename-title = Renomear ao concluir
+when-done-rename-prompt = Novo nome para { $name } quando todos os arquivos tiverem chegado:
+when-done-set = Definir
+when-done-delete-title = Excluir a origem ao concluir
+when-done-delete-question = Excluir { $subject } de { $place } ao concluir?
+when-done-delete-detail = Quando todos os arquivos tiverem chegado (e sido verificados), o original é excluído. Isso não pode ser desfeito.
+when-done-line = Ao concluir: { $actions }
+when-done-part-permissions = alterar permissões
+when-done-part-delete = excluir a origem
+when-done-part-rename = renomear para “{ $name }”
+when-done-waiting = aguarda até que todos os arquivos cheguem
+when-done-step-permissions = Ao concluir: alterando permissões…
+when-done-step-delete = Ao concluir: excluindo a origem…
+when-done-step-rename = Ao concluir: renomeando…
+when-done-asking-sudo = Ao concluir: aguardando a senha do sudo
+when-done-finished = Ao concluir: feito
+when-done-no-password = nenhuma senha do sudo foi informada
+when-done-failed = Ao concluir falhou: { $reason }
+when-done-undo-permissions = Desfazer: alterar permissões
+when-done-undo-delete = Desfazer: excluir a origem
+when-done-waiting-title = Aguardando
+when-done-rename-folder = Renomear pasta…
+when-done-rename-file = Renomear arquivo…
+when-done-undo-rename-folder = Desfazer: renomear a pasta para “{ $name }”
+when-done-undo-rename-file = Desfazer: renomear o arquivo para “{ $name }”

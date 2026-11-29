@@ -24,7 +24,9 @@ pub struct NamePrompt<'a> {
 }
 
 /// Ask over `parent` for a name. `on_name` gets the name only if the user confirms;
-/// invalid names cannot be confirmed (the problem is shown under the entry).
+/// invalid names cannot be confirmed (the problem is shown under the entry). Spaces at
+/// the start and end are left out: easy to type by mistake and hard to see, and a name
+/// ending in one causes trouble on Windows and its file shares.
 ///
 /// When renaming a file, the part before its extension starts selected, so typing
 /// replaces the name but keeps ".pdf".
@@ -52,7 +54,7 @@ pub fn ask(parent: &gtk::Window, wording: NamePrompt<'_>, on_name: impl Fn(Strin
     let confirm = {
         let (window, entry) = (dialog.window.clone(), entry.clone());
         dialog.add_button(wording.confirm_label, ButtonKind::Suggested, move || {
-            let name = entry.text().to_string();
+            let name = entry.text().trim().to_owned();
             if check_name(&name, side).is_ok() {
                 window.close();
                 on_name(name);
@@ -66,7 +68,7 @@ pub fn ask(parent: &gtk::Window, wording: NamePrompt<'_>, on_name: impl Fn(Strin
     let validate = {
         let (confirm, problem) = (confirm.clone(), problem.clone());
         move |text: &str| {
-            let result = check_name(text, side);
+            let result = check_name(text.trim(), side);
             confirm.set_sensitive(result.is_ok());
             problem.set_visible(result.is_err());
             problem.set_label(&result.err().unwrap_or_default());

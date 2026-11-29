@@ -25,9 +25,11 @@ use shuttlescp_core::sites::{FtpOptions, Protocol, Site, SshAuth};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use shuttlescp_core::permissions::{PermissionEdit, Scope};
 use shuttlescp_core::transfer::{
-    Bandwidth, CancelFlag, Direction, FilePlaces, ItemOutcome, Job, JobKind, JobSummary, Side,
-    SplitRecords, TransferEvent, Verification, Verify, run,
+    Bandwidth, CancelFlag, Direction, FilePlaces, ItemOutcome, Job, JobKind, JobSummary,
+    SavedPermissions, Side, SplitRecords, TransferEvent, Verification, Verify, WhenDone,
+    WhenDoneRemotes, run,
 };
 
 /// A test server, from `SHUTTLESCP_TEST_SFTP` or `SHUTTLESCP_TEST_FTP`.
@@ -2058,5 +2060,92 @@ async fn speed_limits_slow_uploads_and_downloads_apart() {
     assert_eq!(bandwidth.moved(), (4 * MIB, 4 * MIB));
     let copied = std::fs::read(down.join("limited-speed.bin")).expect("read");
     assert!(copied == bytes, "the download differs");
+    assert!(removed.is_complete(), "clean up: {removed:?}");
+}
+
+/// When Done on an upload to an SFTP server: once the folder has arrived, its copy's
+/// permissions change (with what is inside it), the source folder here is deleted, and
+/// the copy on the server is renamed, in that order.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs test servers; see scripts/test-site-to-site.sh"]
+async fn when_done_actions_follow_a_complete_upload() {
+    // Arrange: a folder with a file, uploaded whole.
+    let server = Server::from_env("SHUTTLESCP_TEST_SSH_SHELL");
+    let remote = server.connect().await;
+    let temp = tempfile::tempdir().expect("temp dir");
+    let folder = temp.path().join("when-done-folder");
+    std::fs::create_dir(&folder).expect("folder");
+    std::fs::write(folder.join("inside.txt"), b"when done").expect("file");
+    let upload = job(
+        JobKind::Copy,
+        Side::Local,
+        vec![SidePath::Local(folder.clone())],
+        SidePath::Remote(server.dir.clone()),
+    );
+    let (copied, errors) = run_job(upload.clone(), &remote, None).await;
+    assert!(copied.is_complete(), "upload: {copied:?} {errors:?}");
+    let actions = WhenDone {
+        permissions: Some(SavedPermissions {
+            edit: PermissionEdit {
+                set: 0o750,
+                clear: 0o027,
+                owner: None,
+                group: None,
+            },
+            inside: Some((Scope::All, false)),
+            sudo: false,
+        }),
+        delete_source: true,
+        rename: Some(String::from("when-done-renamed")),
+    };
+    let remotes = WhenDoneRemotes {
+        sources: None,
+        copies: Some(remote.clone()),
+    };
+
+    // Act
+    let result =
+        shuttlescp_core::transfer::carry_out_when_done(&upload, &actions, &remotes, None, |_| {})
+            .await;
+    let renamed = server.dir.join("when-done-renamed");
+    let listed = remote.list_dir(&server.dir).await.expect("list");
+    let inside = remote
+        .list_dir(&renamed)
+        .await
+        .expect("list the renamed copy");
+    let remove = job(
+        JobKind::Delete,
+        Side::Remote,
+        vec![SidePath::Remote(renamed.clone())],
+        SidePath::Remote(server.dir.clone()),
+    );
+    let (removed, _) = run_job(remove, &remote, None).await;
+
+    // Assert
+    assert_eq!(result, Ok(()));
+    assert!(!folder.exists(), "the source here was deleted");
+    let names: Vec<String> = listed
+        .iter()
+        .map(|entry| entry.name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        names.contains(&String::from("when-done-renamed")),
+        "{names:?}"
+    );
+    assert!(
+        !names.contains(&String::from("when-done-folder")),
+        "{names:?}"
+    );
+    let copy = listed
+        .iter()
+        .find(|entry| entry.name() == "when-done-renamed")
+        .expect("the renamed copy");
+    assert_eq!(copy.mode().map(|mode| mode & 0o777), Some(0o750));
+    let file = inside
+        .iter()
+        .find(|entry| entry.name() == "inside.txt")
+        .expect("the file inside");
+    // Everything inside too (execute included, as it was not kept to folders).
+    assert_eq!(file.mode().map(|mode| mode & 0o777), Some(0o750));
     assert!(removed.is_complete(), "clean up: {removed:?}");
 }

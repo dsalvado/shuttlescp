@@ -353,6 +353,7 @@ job-cancel-paused = Cancelar la transferencia en pausa
 job-pause = Pausar: detener por ahora, conservando lo copiado
 job-resume = Reanudar: continuar donde se pausó
 job-start-now = Iniciar ahora
+job-pause-menu = Pausar la transferencia
 item-raise-priority = Subir prioridad
 job-retry = Reintentar: continuar donde se detuvo
 job-remove = Quitar de la lista
@@ -427,6 +428,7 @@ login-unfinished-tab = Sin terminar
 login-unfinished-tab-count = Sin terminar ({ $count })
 login-unfinished-one-site = Marque transferencias de un solo sitio (o de un solo par de sitios) a la vez.
 login-unfinished-site-gone = Su sitio se eliminó, así que no puede reanudarse. Descartar la olvida (elimine los archivos parciales a mano).
+login-unfinished-then-none = —
 login-unfinished-folder = { $folder } ({ $place })
 login-unfinished-what =
     { $kind ->
@@ -484,6 +486,7 @@ login-detail-transfer = Transferencia:
 login-detail-from = Desde:
 login-detail-to = Hacia:
 login-detail-saved = Guardada:
+login-detail-then = Al completar:
 login-discard-tooltip = Iniciar sesión, eliminar los archivos parciales de las transferencias marcadas y olvidarlas
 login-resume-tooltip = Iniciar sesión y continuar las transferencias marcadas donde se detuvieron
 login-show-at-startup = Mostrar al iniciar
@@ -771,3 +774,37 @@ keyring-error-unsupported = guardar contraseñas aún no es compatible con este 
 settings-error-invalid = ajustes no válidos en { $path }: { $reason }
 folder-error-into-itself = una carpeta no puede ir dentro de sí misma
 folder-error-exists = ya existe una carpeta «{ $folder }»
+
+## Actions when complete ("When Done" in the code): on a transfer's copies once every file has arrived.
+when-done-not-all = { $count ->
+        [one] 1 elemento no se completó
+       *[other] { $count } elementos no se completaron
+    }
+when-done-menu = Acciones al completar
+when-done-permissions = Cambiar permisos…
+when-done-delete-source = Eliminar el origen…
+when-done-rename-title = Renombrar al completar
+when-done-rename-prompt = Nuevo nombre para { $name } cuando hayan llegado todos los archivos:
+when-done-set = Establecer
+when-done-delete-title = Eliminar el origen al completar
+when-done-delete-question = ¿Eliminar { $subject } de { $place } al terminar?
+when-done-delete-detail = Cuando hayan llegado todos los archivos (y se hayan comprobado), se elimina el original. No se puede deshacer.
+when-done-line = Al completar: { $actions }
+when-done-part-permissions = cambiar permisos
+when-done-part-delete = eliminar el origen
+when-done-part-rename = renombrar a «{ $name }»
+when-done-waiting = espera a que lleguen todos los archivos
+when-done-step-permissions = Al completar: cambiando permisos…
+when-done-step-delete = Al completar: eliminando el origen…
+when-done-step-rename = Al completar: renombrando…
+when-done-asking-sudo = Al completar: esperando la contraseña de sudo
+when-done-finished = Al completar: hecho
+when-done-no-password = no se dio la contraseña de sudo
+when-done-failed = Falló la acción al completar: { $reason }
+when-done-undo-permissions = Deshacer: cambiar permisos
+when-done-undo-delete = Deshacer: eliminar el origen
+when-done-waiting-title = En espera
+when-done-rename-folder = Renombrar carpeta…
+when-done-rename-file = Renombrar archivo…
+when-done-undo-rename-folder = Deshacer: renombrar la carpeta a «{ $name }»
+when-done-undo-rename-file = Deshacer: renombrar el archivo a «{ $name }»

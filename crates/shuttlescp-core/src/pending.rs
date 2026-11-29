@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{self, ConfigError};
-use crate::transfer::Job;
+use crate::transfer::{Job, WhenDone};
 
 /// An unfinished transfer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +28,10 @@ pub struct PendingJob {
     /// When it was recorded, in seconds since 1970 (UTC). Older files have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_at: Option<u64>,
+    /// Actions to carry out on its copies once every file has arrived. Older files
+    /// have none.
+    #[serde(default, skip_serializing_if = "WhenDone::is_empty")]
+    pub when_done: WhenDone,
 }
 
 impl PendingJob {
@@ -74,6 +78,19 @@ impl PendingTransfers {
     pub fn add(&mut self, pending: PendingJob) {
         self.remove(&pending.key);
         self.jobs.push(pending);
+    }
+
+    /// Change a recorded job's When Done actions.
+    ///
+    /// # Returns
+    ///
+    /// Whether it is recorded
+    pub fn set_when_done(&mut self, key: &str, when_done: WhenDone) -> bool {
+        self.jobs
+            .iter_mut()
+            .find(|pending| pending.key == key)
+            .map(|pending| pending.when_done = when_done)
+            .is_some()
     }
 
     /// Forget a job.
@@ -136,7 +153,46 @@ mod tests {
                 verify: Verify::default(),
             },
             saved_at: Some(1_761_000_000),
+            when_done: WhenDone::default(),
         }
+    }
+
+    #[test]
+    fn when_done_actions_are_kept_with_the_record() {
+        // Arrange: a record from before When Done, then actions set on it.
+        let temp = tempfile::tempdir().expect("temp dir");
+        let path = temp.path().join("pending.json");
+        let mut list = PendingTransfers::default();
+        list.add(pending_job("k1", "site-a"));
+        list.save(&path).expect("save");
+        let saved = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            !saved.contains("when_done"),
+            "nothing waiting, nothing saved: {saved}"
+        );
+        let mut list = PendingTransfers::load(&path);
+        let actions = WhenDone {
+            rename: Some(String::from("Movies 2026")),
+            ..WhenDone::default()
+        };
+
+        // Act
+        assert!(list.set_when_done("k1", actions.clone()));
+        assert!(!list.set_when_done("nobody", actions.clone()));
+        list.save(&path).expect("save");
+
+        // Assert: read back with them; removing them again saves none.
+        let mut read = PendingTransfers::load(&path);
+        let first = read.for_site("site-a").next().expect("record");
+        assert_eq!(first.when_done, actions);
+        read.set_when_done("k1", WhenDone::default());
+        assert!(
+            read.for_site("site-a")
+                .next()
+                .expect("record")
+                .when_done
+                .is_empty()
+        );
     }
 
     #[test]
