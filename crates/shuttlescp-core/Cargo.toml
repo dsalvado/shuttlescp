@@ -18,7 +18,7 @@ chacha20poly1305 = "0.11"
 dirs = "7"
 getrandom = { version = "0.4", features = ["std"] }
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
-russh-sftp = "3"
+russh-sftp = "4"
 # FTP and FTPS (explicit and implicit TLS), async on tokio, TLS by rustls with ring.
 # ("deprecated" enables implicit FTPS, which suppaftp marks as old-fashioned.)
 suppaftp = { version = "12", features = ["deprecated", "tokio-rustls-ring"] }
