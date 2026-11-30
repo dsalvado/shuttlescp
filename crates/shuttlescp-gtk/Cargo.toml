@@ -42,7 +42,7 @@ tempfile.workspace = true
 # The build script records the git commit and build time shown in the status bar and the
 # About dialog.
 [build-dependencies]
-jiff = "0.2.39"
+jiff = "1.0.3"
 
 # Windows: the program icon and version details built into the .exe (see build.rs).
 [target.'cfg(windows)'.build-dependencies]

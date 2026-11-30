@@ -41,7 +41,7 @@ zeroize = "1"
 ring = "0.17"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 fluent-templates = "0.15.1"
-jiff = "0.2.39"
+jiff = "1.0.3"
 
 # The password keyring backend is the Linux Secret Service (GNOME Keyring, KWallet...),
 # the macOS Keychain and the Windows Credential Manager. Other systems get a stub that
