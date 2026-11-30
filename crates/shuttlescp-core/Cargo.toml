@@ -48,7 +48,7 @@ jiff = "0.2.39"
 # reports the keyring as unavailable.
 [target.'cfg(unix)'.dependencies]
 # User and group names for local files (safe wrappers over getpwuid_r / getgrgid_r).
-nix = { version = "0.31", default-features = false, features = ["user"] }
+nix = { version = "0.32", default-features = false, features = ["user"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 oo7 = "0.7"
