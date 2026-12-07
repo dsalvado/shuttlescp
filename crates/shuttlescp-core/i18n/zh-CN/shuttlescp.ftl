@@ -674,6 +674,7 @@ error-items-inside-not-deleted = 其中的部分项目未被删除
 error-copied-but = 已复制，但{ $reason }
 error-not-connected = 未连接到服务器
 error-not-connected-destination = 未连接到复制目标服务器
+error-not-enough-space = { $folder } 空间不足：复制需要 { $needed }，可用 { $free }
 error-cannot-copy-root = { $path } 无法复制或删除
 error-nested-too-deeply = { $path } 嵌套过深（符号链接循环？）
 update-error-unsigned = 此更新未使用 { -app-name } 发布密钥签名

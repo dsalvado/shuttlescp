@@ -901,6 +901,8 @@ error-items-inside-not-deleted = some items inside it were not deleted
 error-copied-but = copied, but { $reason }
 error-not-connected = not connected to a server
 error-not-connected-destination = not connected to the server copies go to
+# Before a copy starts. $needed and $free are sizes, e.g. "130.2 GB".
+error-not-enough-space = not enough space in { $folder }: the copy needs { $needed } and { $free } is free
 error-cannot-copy-root = { $path } cannot be copied or deleted
 error-nested-too-deeply = { $path } is nested too deeply (a symbolic link loop?)
 

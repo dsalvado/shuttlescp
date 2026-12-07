@@ -742,6 +742,7 @@ error-items-inside-not-deleted = alguns itens dentro dela não foram excluídos
 error-copied-but = copiado, mas { $reason }
 error-not-connected = não conectado a um servidor
 error-not-connected-destination = não conectado ao servidor de destino das cópias
+error-not-enough-space = espaço insuficiente em { $folder }: a cópia precisa de { $needed } e há { $free } livres
 error-cannot-copy-root = { $path } não pode ser copiado nem excluído
 error-nested-too-deeply = { $path } está aninhado profundamente demais (um laço de links simbólicos?)
 update-error-unsigned = a atualização não está assinada com a chave de publicação do { -app-name }

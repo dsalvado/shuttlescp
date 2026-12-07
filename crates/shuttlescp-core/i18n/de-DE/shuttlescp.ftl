@@ -742,6 +742,7 @@ error-items-inside-not-deleted = einige Elemente darin wurden nicht gelöscht
 error-copied-but = kopiert, aber { $reason }
 error-not-connected = nicht mit einem Server verbunden
 error-not-connected-destination = nicht mit dem Zielserver der Kopien verbunden
+error-not-enough-space = nicht genug Platz in { $folder }: die Kopie braucht { $needed }, frei sind { $free }
 error-cannot-copy-root = { $path } kann weder kopiert noch gelöscht werden
 error-nested-too-deeply = { $path } ist zu tief verschachtelt (eine Schleife symbolischer Links?)
 update-error-unsigned = die Aktualisierung ist nicht mit dem Veröffentlichungsschlüssel von { -app-name } signiert

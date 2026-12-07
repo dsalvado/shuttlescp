@@ -742,6 +742,7 @@ error-items-inside-not-deleted = algunos elementos de su interior no se eliminar
 error-copied-but = copiado, pero { $reason }
 error-not-connected = sin conexión a un servidor
 error-not-connected-destination = sin conexión al servidor de destino de las copias
+error-not-enough-space = no hay espacio suficiente en { $folder }: la copia necesita { $needed } y hay { $free } libres
 error-cannot-copy-root = { $path } no se puede copiar ni eliminar
 error-nested-too-deeply = { $path } está anidado demasiado profundo (¿un bucle de enlaces simbólicos?)
 update-error-unsigned = la actualización no está firmada con la clave de publicación de { -app-name }

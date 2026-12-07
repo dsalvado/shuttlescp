@@ -25,6 +25,7 @@ mod meter;
 mod ops;
 mod places;
 mod plan;
+mod space;
 mod when_done;
 
 use std::collections::HashSet;
@@ -1195,6 +1196,11 @@ async fn execute(
             return failed_to_start(&error);
         }
     };
+    // Before anything is written: a copy that cannot fit stops here, not partway.
+    if let Err(error) = space::check_room(job, &items).await {
+        tracing::warn!("cannot start {}: {error}", job.title());
+        return failed_to_start(&error);
+    }
     sink(TransferEvent::Planned(items.clone()));
     let outcomes = match (job.kind, dst) {
         (JobKind::Delete, _) => copy::delete_items(&items, &src, cancel, sink).await,
