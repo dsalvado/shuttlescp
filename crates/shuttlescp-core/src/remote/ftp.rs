@@ -126,9 +126,11 @@ struct Lease {
     _stream: Option<OwnedSemaphorePermit>,
     /// Came from the pool (so it may have been closed by the server meanwhile).
     reused: bool,
-    /// A file transfer on it has not been seen to the end: the server's reply to it is
-    /// still due, and might never come, so the connection is not trusted with another
-    /// command and is closed instead of going back to the pool.
+    /// A command or file transfer on it has not been seen to the end: the server's reply
+    /// to it is still due, and might never come, so the connection is not trusted with
+    /// another command and is closed instead of going back to the pool. Set before a
+    /// command is sent, so that one given up partway (its future dropped, as when a copy
+    /// is stopped) cannot leave its reply to be read as the answer to the next command.
     owes_reply: bool,
 }
 
@@ -147,7 +149,7 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         if self.owes_reply {
-            tracing::debug!("closing an FTP connection whose transfer was not finished");
+            tracing::debug!("closing an FTP connection whose reply is still due");
             return;
         }
         if let (Some(connection), Ok(mut idle)) = (self.connection.take(), self.pool.idle.lock()) {
@@ -497,7 +499,10 @@ impl Ftp {
                 .lease(use_)
                 .await
                 .map_err(|error| format!("{what}: {error}"))?;
-            match operation(lease.connection()).await {
+            lease.owes_reply = true;
+            let result = operation(lease.connection()).await;
+            lease.owes_reply = !in_step(&result);
+            match result {
                 Ok(value) => return Ok(value),
                 Err(error) if lease.reused && is_broken(&error) => {
                     tracing::debug!("FTP connection closed by the server ({error}); reconnecting");
@@ -637,18 +642,21 @@ impl Ftp {
     ) -> Result<RemoteReader, String> {
         let text = path_text(path);
         let mut lease = self.lease(Use::Stream).await?;
-        let stream = match start_download(lease.connection(), text.clone(), offset).await {
+        lease.owes_reply = true;
+        let started = start_download(lease.connection(), text.clone(), offset).await;
+        lease.owes_reply = owes_after_start(&started);
+        let stream = match started {
             Ok(stream) => stream,
             Err(error) if lease.reused && is_broken(&error) => {
                 lease.discard();
                 lease = self.lease(Use::Stream).await?;
-                start_download(lease.connection(), text.clone(), offset)
-                    .await
-                    .map_err(|error| crate::i18n::cannot("open", &text, describe(&error)))?
+                lease.owes_reply = true;
+                let started = start_download(lease.connection(), text.clone(), offset).await;
+                lease.owes_reply = owes_after_start(&started);
+                started.map_err(|error| crate::i18n::cannot("open", &text, describe(&error)))?
             }
             Err(error) => return Err(crate::i18n::cannot("open", &text, describe(&error))),
         };
-        lease.owes_reply = true;
         Ok(Box::pin(FtpReader {
             stream: Some(stream),
             lease: Some(lease),
@@ -663,18 +671,21 @@ impl Ftp {
     ) -> Result<RemoteWriter, String> {
         let text = path_text(path);
         let mut lease = self.lease(Use::Stream).await?;
-        let stream = match start_upload(lease.connection(), text.clone(), offset).await {
+        lease.owes_reply = true;
+        let started = start_upload(lease.connection(), text.clone(), offset).await;
+        lease.owes_reply = owes_after_start(&started);
+        let stream = match started {
             Ok(stream) => stream,
             Err(error) if lease.reused && is_broken(&error) => {
                 lease.discard();
                 lease = self.lease(Use::Stream).await?;
-                start_upload(lease.connection(), text.clone(), offset)
-                    .await
-                    .map_err(|error| crate::i18n::cannot("write", &text, describe(&error)))?
+                lease.owes_reply = true;
+                let started = start_upload(lease.connection(), text.clone(), offset).await;
+                lease.owes_reply = owes_after_start(&started);
+                started.map_err(|error| crate::i18n::cannot("write", &text, describe(&error)))?
             }
             Err(error) => return Err(crate::i18n::cannot("write", &text, describe(&error))),
         };
-        lease.owes_reply = true;
         Ok(Box::pin(FtpWriter {
             stream: Some(stream),
             lease: Some(lease),
@@ -979,6 +990,25 @@ fn unsupported(error: &FtpError) -> bool {
 }
 
 /// Whether an error means the connection itself is gone (so a fresh one may work).
+/// Whether a connection owes a reply after starting a transfer (the lease owes one from
+/// the moment the start's commands go out): a started transfer's reply comes when the
+/// transfer ends. Only a refusal from the server, which answered, leaves the connection
+/// fit for another command.
+fn owes_after_start<T>(started: &Result<T, FtpError>) -> bool {
+    started.is_ok() || !in_step(started)
+}
+
+/// Whether a connection is in step with the server after a command: it finished, or
+/// the server refused it with a reply. After anything else (the connection failed, or
+/// a reply could not be read) a reply may still be on its way.
+fn in_step<T>(result: &Result<T, FtpError>) -> bool {
+    match result {
+        Ok(_) => true,
+        Err(FtpError::UnexpectedResponse(response)) => response.status != Status::NotAvailable,
+        Err(_) => false,
+    }
+}
+
 fn is_broken(error: &FtpError) -> bool {
     match error {
         FtpError::ConnectionError(_) | FtpError::BadResponse => true,
@@ -1144,10 +1174,15 @@ mod tests {
     /// The file the fake server sends.
     const FILE: &[u8] = b"all of the file's bytes";
 
+    /// How long the fake server takes to answer for a path with "/slow" in it.
+    const SLOW_REPLY: Duration = Duration::from_millis(500);
+
     /// A plain FTP server on this computer that serves [`FILE`] for any RETR. On its
     /// first connection it sends the file but never the "226 Transfer complete" after
     /// it, as when the control connection was lost while the file moved; its other
-    /// connections behave. Returns its port and a count of connections made to it.
+    /// connections behave. A CWD or RETR of a path with "/slow" in it is answered only
+    /// after [`SLOW_REPLY`]; other CWDs are refused. Returns its port and a count of
+    /// connections made to it.
     async fn server_losing_first_reply() -> (u16, Arc<AtomicUsize>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("address").port();
@@ -1170,12 +1205,18 @@ mod tests {
         let mut data: Option<TcpListener> = None;
         while let Ok(Some(line)) = lines.next_line().await {
             let command = line.split(' ').next().unwrap_or("").to_ascii_uppercase();
+            let slow = line.contains("/slow");
+            if slow {
+                tokio::time::sleep(SLOW_REPLY).await;
+            }
             let reply = match command.as_str() {
                 "USER" => "331 password please".to_owned(),
                 "PASS" => "230 logged in".to_owned(),
                 "PWD" => "257 \"/\" is the current folder".to_owned(),
                 "TYPE" | "OPTS" | "NOOP" => "200 ok".to_owned(),
                 "REST" => "350 restarting".to_owned(),
+                "CWD" if slow => "250 folder changed".to_owned(),
+                "CWD" => "550 no such folder".to_owned(),
                 "PASV" => {
                     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
                     let port = listener.local_addr().expect("address").port();
@@ -1307,6 +1348,43 @@ mod tests {
             next.expect("the next download waited for the lost reply")
                 .is_ok()
         );
+        assert_eq!(connections.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_download_given_up_before_it_starts_leaves_no_reply_for_the_next() {
+        let (port, connections) = server_losing_first_reply().await;
+        let ftp = connect_to(port).await;
+        // Given up (a copy stopped) after RETR went out, before the server's "150".
+        let given_up =
+            tokio::time::timeout(SLOW_REPLY / 5, ftp.open_at(&RemotePath::new("/slow"), 0)).await;
+        assert!(given_up.is_err(), "the slow download started at once");
+        // Its "150" must not be read as the answer to the next download's commands.
+        let mut reader = ftp
+            .open_at(&RemotePath::new("/file"), 0)
+            .await
+            .expect("the next download");
+        let mut read = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), reader.read_to_end(&mut read))
+            .await
+            .expect("the next download hung")
+            .expect("the next download");
+        assert_eq!(read, FILE);
+        assert_eq!(connections.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_command_given_up_before_its_reply_does_not_answer_the_next() {
+        let (port, connections) = server_losing_first_reply().await;
+        let ftp = connect_to(port).await;
+        let given_up = tokio::time::timeout(
+            SLOW_REPLY / 5,
+            ftp.leads_to_folder(&RemotePath::new("/slow")),
+        )
+        .await;
+        assert!(given_up.is_err(), "the slow command was answered at once");
+        // The server refuses this one; the late "250" to the first must not count.
+        assert!(!ftp.leads_to_folder(&RemotePath::new("/folder")).await);
         assert_eq!(connections.load(Ordering::SeqCst), 2);
     }
 
