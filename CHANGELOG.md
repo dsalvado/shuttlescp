@@ -7,6 +7,11 @@ becomes its release notes on GitHub.
 
 ## [Unreleased]
 
+### Changed
+
+- Libraries updated: `suppaftp` 13.1 (FTP), which reads dates with `jiff` 1.0 instead
+  of the unmaintained `chrono`, and `jiff` 1.0.
+
 ### Fixed
 
 - FTP: stopping a copy, or one part of a copy in parts failing, could leave a
