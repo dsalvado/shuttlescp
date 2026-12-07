@@ -16,6 +16,12 @@ becomes its release notes on GitHub.
   it failed partway through; copied in parts on Windows, it failed at the first large
   file, whose full size is set aside before its data arrives.
 
+### Security
+
+- `serde_json` updated to 1.0.157 for RUSTSEC-2026-0649 (a raw value read from a map
+  was not checked to be valid JSON) and RUSTSEC-2026-0650 (deeply nested input could
+  overflow the stack).
+
 ## [0.31.1] - 2026-11-29
 
 ### Changed
