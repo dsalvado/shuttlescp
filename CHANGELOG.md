@@ -7,6 +7,11 @@ becomes its release notes on GitHub.
 
 ## [Unreleased]
 
+### Changed
+
+- Libraries updated: `russh-sftp` 4.0 (SFTP), `rustls` 0.23.48 (FTPS, which now prefers
+  the P-384 key exchange when the server offers it), `sha2` 0.11.3 and `nix` 0.32.
+
 ## [0.31.2] - 2026-12-07
 
 ### Fixed
