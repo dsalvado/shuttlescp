@@ -127,6 +127,10 @@ pub(super) fn client_config(
     host: &str,
     port: u16,
 ) -> Result<(Arc<ClientConfig>, RejectedSlot), String> {
+    // rustls 0.23.48 marks ring as outdated because it has no post-quantum key exchange.
+    // It is still a safe, maintained choice, and the SSH library uses it anyway;
+    // moving FTPS to aws-lc-rs (which adds a C library to every build) is a separate step.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut roots = RootCertStore::empty();
     let native = rustls_native_certs::load_native_certs();
