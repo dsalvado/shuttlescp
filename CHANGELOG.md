@@ -7,6 +7,21 @@ becomes its release notes on GitHub.
 
 ## [Unreleased]
 
+## [0.31.2] - 2026-12-07
+
+### Fixed
+
+- A copy to this computer now checks first that the disk has room for it, and if not,
+  stops before writing anything, saying how much it needs and how much is free. Before,
+  it failed partway through; copied in parts on Windows, it failed at the first large
+  file, whose full size is set aside before its data arrives.
+
+### Security
+
+- `serde_json` updated to 1.0.157 for RUSTSEC-2026-0649 (a raw value read from a map
+  was not checked to be valid JSON) and RUSTSEC-2026-0650 (deeply nested input could
+  overflow the stack).
+
 ## [0.31.1] - 2026-11-29
 
 ### Changed
@@ -767,7 +782,8 @@ The first public release: a public beta. Feedback and bug reports are welcome on
 - Update checks (Help › Check for Updates, and daily at startup, which can be turned
   off). Updates are installed only when signed with the ShuttleSCP release key.
 
-[Unreleased]: https://github.com/dsalvado/shuttlescp/compare/v0.31.1...HEAD
+[Unreleased]: https://github.com/dsalvado/shuttlescp/compare/v0.31.2...HEAD
+[0.31.2]: https://github.com/dsalvado/shuttlescp/compare/v0.31.1...v0.31.2
 [0.31.1]: https://github.com/dsalvado/shuttlescp/compare/v0.31.0...v0.31.1
 [0.31.0]: https://github.com/dsalvado/shuttlescp/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/dsalvado/shuttlescp/compare/v0.29.0...v0.30.0
