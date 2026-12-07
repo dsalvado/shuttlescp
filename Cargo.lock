@@ -3399,7 +3399,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "shuttlescp"
-version = "0.31.1"
+version = "0.31.2"
 dependencies = [
  "embed-resource",
  "file_icon_provider",
@@ -3419,7 +3419,7 @@ dependencies = [
 
 [[package]]
 name = "shuttlescp-core"
-version = "0.31.1"
+version = "0.31.2"
 dependencies = [
  "argon2",
  "base64",
