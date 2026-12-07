@@ -52,7 +52,7 @@ pub fn format_modified(time: SystemTime) -> String {
         |_| String::new(),
         |stamp| {
             stamp
-                .to_zoned(TimeZone::system())
+                .to_zoned_datetime(TimeZone::system())
                 .strftime("%Y-%m-%d %H:%M")
                 .to_string()
         },

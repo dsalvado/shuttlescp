@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use jiff::civil::DateTime;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -203,7 +203,7 @@ pub fn default_log_path() -> PathBuf {
 pub fn init(level: LogLevel, log_path: &Path) -> Logger {
     // A failing random source only makes the tag less unique, so fall back to 0.
     let tag = session_tag(getrandom::u32().unwrap_or(0));
-    let session_label = session_label(Some(Zoned::now().datetime()), &tag);
+    let session_label = session_label(Some(ZonedDateTime::now().datetime()), &tag);
     let line_format = LineFormat {
         session: Arc::from(tag),
     };
@@ -381,7 +381,9 @@ where
 
 /// Current local time as `YYYY-MM-DD HH:MM:SS.mmm`.
 fn local_timestamp() -> String {
-    Zoned::now().strftime("%Y-%m-%d %H:%M:%S%.3f").to_string()
+    ZonedDateTime::now()
+        .strftime("%Y-%m-%d %H:%M:%S%.3f")
+        .to_string()
 }
 
 /// Format a duration as `H:MM:SS`, e.g. 3725 seconds becomes `"1:02:05"`.
