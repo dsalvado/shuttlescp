@@ -21,7 +21,7 @@ russh = { version = "0.65", default-features = false, features = ["ring", "rsa",
 russh-sftp = "4"
 # FTP and FTPS (explicit and implicit TLS), async on tokio, TLS by rustls with ring.
 # ("deprecated" enables implicit FTPS, which suppaftp marks as old-fashioned.)
-suppaftp = { version = "12", features = ["deprecated", "tokio-rustls-ring"] }
+suppaftp = { version = "13", features = ["deprecated", "tokio-rustls-ring"] }
 # TCP keepalive on FTP control connections (already used by tokio).
 socket2 = "0.6"
 # Running a file's parts side by side (already built for russh).
