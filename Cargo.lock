@@ -3577,7 +3577,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e378a4b12a2879eb3949d64f529ca1e6039cfe9d965d0015b2f647f18843e24"
 dependencies = [
  "async-trait",
- "jiff 1.0.3",
+ "jiff",
  "lazy-regex",
  "log",
  "pin-project",
