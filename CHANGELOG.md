@@ -7,6 +7,14 @@ becomes its release notes on GitHub.
 
 ## [Unreleased]
 
+### Fixed
+
+- FTP: stopping a copy, or one part of a copy in parts failing, could leave a
+  connection with a reply from the server still on its way. The next command on that
+  connection then took it for its own answer, so a listing or another download failed
+  with a message such as "cannot open … 150 Opening BINARY mode data connection".
+  Such a connection is now closed instead of being used again.
+
 ## [0.31.3] - 2026-12-07
 
 ### Changed
