@@ -41,7 +41,7 @@ zeroize = "1"
 ring = "0.17"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 fluent-templates = "0.15.1"
-jiff = "0.2.39"
+jiff = "1.0.3"
 # Free space on a local disk, checked before a copy starts (no file locking needed).
 fs4 = { version = "1.1.1", default-features = false }
 
