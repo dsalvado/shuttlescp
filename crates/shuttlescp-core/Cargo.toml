@@ -17,19 +17,19 @@ base64 = { version = "0.23", default-features = false, features = ["std"] }
 chacha20poly1305 = "0.11"
 dirs = "7"
 getrandom = { version = "0.4", features = ["std"] }
-russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
+russh = { version = "0.65", default-features = false, features = ["aws-lc-rs", "rsa", "flate2"] }
 russh-sftp = "4"
-# FTP and FTPS (explicit and implicit TLS), async on tokio, TLS by rustls with ring.
+# FTP and FTPS (explicit and implicit TLS), async on tokio, TLS by rustls with aws-lc-rs.
 # ("deprecated" enables implicit FTPS, which suppaftp marks as old-fashioned.)
-suppaftp = { version = "13", features = ["deprecated", "tokio-rustls-ring"] }
+suppaftp = { version = "13", features = ["deprecated", "tokio-rustls-aws-lc-rs"] }
 # TCP keepalive on FTP control connections (already used by tokio).
 socket2 = "0.6"
 # Running a file's parts side by side (already built for russh).
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["logging", "aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
 sha2 = "0.11"
-tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "ring", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "aws_lc_rs", "tls12"] }
 secrecy.workspace = true
 serde.workspace = true
 serde_json = "1"
@@ -38,8 +38,8 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sy
 tracing.workspace = true
 tracing-subscriber = "0.3"
 zeroize = "1"
-ring = "0.17"
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+aws-lc-rs = "1"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 fluent-templates = "0.15.1"
 jiff = "1.0.3"
 # Free space on a local disk, checked before a copy starts (no file locking needed).
