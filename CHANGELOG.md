@@ -7,6 +7,8 @@ becomes its release notes on GitHub.
 
 ## [Unreleased]
 
+## [0.31.5] - 2026-12-08
+
 ### Changed
 
 - SSH, FTPS and the update check use the aws-lc-rs cryptography library instead of
@@ -814,7 +816,8 @@ The first public release: a public beta. Feedback and bug reports are welcome on
 - Update checks (Help › Check for Updates, and daily at startup, which can be turned
   off). Updates are installed only when signed with the ShuttleSCP release key.
 
-[Unreleased]: https://github.com/dsalvado/shuttlescp/compare/v0.31.4...HEAD
+[Unreleased]: https://github.com/dsalvado/shuttlescp/compare/v0.31.5...HEAD
+[0.31.5]: https://github.com/dsalvado/shuttlescp/compare/v0.31.4...v0.31.5
 [0.31.4]: https://github.com/dsalvado/shuttlescp/compare/v0.31.3...v0.31.4
 [0.31.3]: https://github.com/dsalvado/shuttlescp/compare/v0.31.2...v0.31.3
 [0.31.2]: https://github.com/dsalvado/shuttlescp/compare/v0.31.1...v0.31.2
