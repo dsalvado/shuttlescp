@@ -6,11 +6,13 @@
 //! ```sh
 //! SHUTTLESCP_TEST_SFTP=sftp://user:password@host:port/folder \
 //! SHUTTLESCP_TEST_FTP=ftp://user:password@host:port/folder \
+//! SHUTTLESCP_TEST_FTPS=ftps://user:password@host:port/folder \
 //!     cargo test -p shuttlescp-core --test site_to_site -- --ignored
 //! ```
 //!
-//! Each folder must exist and be writable. SSH host keys are trusted on first use, so
-//! run them with a throwaway `HOME` (the script does) to keep `~/.ssh/known_hosts` clean.
+//! Each folder must exist and be writable. SSH host keys and FTPS certificates are
+//! trusted on first use, so run them with a throwaway `HOME` and `XDG_CONFIG_HOME` (the
+//! script does) to keep `~/.ssh/known_hosts` and the app's trusted certificates clean.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -21,7 +23,7 @@ use shuttlescp_core::path::{RemotePath, SidePath};
 use shuttlescp_core::remote::{
     Change, CommandError, ConnectError, Credentials, Remote, RunAs, connect,
 };
-use shuttlescp_core::sites::{FtpOptions, Protocol, Site, SshAuth};
+use shuttlescp_core::sites::{FtpEncryption, FtpOptions, Protocol, Site, SshAuth};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -41,8 +43,10 @@ struct Server {
 }
 
 impl Server {
-    /// Read `scheme://user:password@host:port/folder` from the environment variable.
-    /// Without `:password`, an SSH server is logged in to with the SSH agent's keys.
+    /// Read `scheme://user:password@host:port/folder` from the environment variable:
+    /// `sftp`, `ftp` (encrypted if the server offers it) or `ftps` (explicit TLS,
+    /// required). Without `:password`, an SSH server is logged in to with the SSH
+    /// agent's keys.
     fn from_env(var: &str) -> Self {
         let url = std::env::var(var).unwrap_or_else(|_| panic!("{var} is not set"));
         let (scheme, rest) = url.split_once("://").expect("scheme://");
@@ -50,9 +54,10 @@ impl Server {
         let (user, password) = login.split_once(':').unwrap_or((login, ""));
         let (address, dir) = rest.split_once('/').expect("host:port/folder");
         let (host, port) = address.split_once(':').expect("host:port");
-        let protocol = match scheme {
-            "sftp" => Protocol::Sftp,
-            "ftp" => Protocol::Ftp,
+        let (protocol, encryption) = match scheme {
+            "sftp" => (Protocol::Sftp, FtpEncryption::default()),
+            "ftp" => (Protocol::Ftp, FtpEncryption::default()),
+            "ftps" => (Protocol::Ftp, FtpEncryption::ExplicitTls),
             other => panic!("unknown scheme {other}"),
         };
         Self {
@@ -63,7 +68,10 @@ impl Server {
                 port: port.parse().expect("port"),
                 user: user.to_owned(),
                 password_saved: false,
-                ftp: FtpOptions::default(),
+                ftp: FtpOptions {
+                    encryption,
+                    ..FtpOptions::default()
+                },
                 ssh: SshAuth {
                     key_file: None,
                     use_agent: password.is_empty(),
@@ -82,7 +90,7 @@ impl Server {
     }
 
     /// Log in (a new connection each time, as two sessions would have), trusting an
-    /// SSH host key seen for the first time.
+    /// SSH host key or TLS certificate seen for the first time, as a user would.
     async fn connect(&self) -> Remote {
         let credentials = || Credentials {
             password: (!self.password.is_empty())
@@ -96,6 +104,18 @@ impl Server {
                 connect(&self.site, credentials(), Some(*key))
                     .await
                     .expect("log in after trusting the host key")
+            }
+            Err(ConnectError::UntrustedCertificate {
+                host,
+                port,
+                fingerprint,
+                ..
+            }) => {
+                shuttlescp_core::remote::trust_certificate(&host, port, &fingerprint)
+                    .expect("trust the certificate");
+                connect(&self.site, credentials(), None)
+                    .await
+                    .expect("log in after trusting the certificate")
             }
             Err(error) => panic!("cannot log in to {}: {error}", self.site.host),
         }
@@ -292,6 +312,19 @@ async fn sftp_to_sftp_and_back() {
 async fn ftp_to_ftp_and_back() {
     let ftp = Server::from_env("SHUTTLESCP_TEST_FTP");
     round_trip(&ftp, &ftp, other_dir(&ftp)).await;
+}
+
+/// FTPS (explicit TLS, required, on the control and data connections) both ways: its
+/// self-signed certificate is trusted the way a user would, then files go up, across
+/// to plain FTP and back.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs test servers; see scripts/test-site-to-site.sh"]
+async fn ftps_to_ftp_and_back() {
+    let (ftps, ftp) = (
+        Server::from_env("SHUTTLESCP_TEST_FTPS"),
+        Server::from_env("SHUTTLESCP_TEST_FTP"),
+    );
+    round_trip(&ftps, &ftp, ftp.dir.clone()).await;
 }
 
 /// How fast a large file goes from one real server to another, site to site. Not a

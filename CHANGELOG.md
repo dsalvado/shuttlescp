@@ -9,6 +9,9 @@ becomes its release notes on GitHub.
 
 ### Changed
 
+- SSH, FTPS and the update check use the aws-lc-rs cryptography library instead of
+  ring, which rustls now marks as outdated. FTPS connections use post-quantum key
+  exchange (X25519MLKEM768) with servers that offer it.
 - A file name cut short in a file pane shows in full when the pointer rests on it.
 - In the transfer panel, the status after each bar takes a share of the panel's width:
   a narrow window leaves the room to the file names, a wide one shows the whole status.
