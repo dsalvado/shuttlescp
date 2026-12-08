@@ -22,3 +22,18 @@ impl<W: IsA<gtk::Widget>> TooltipExt for W {
         }
     }
 }
+
+/// Show a label's whole text when the pointer rests on it (after GTK's usual tooltip
+/// delay), but only while the text is cut short to fit, as a long file name in a narrow
+/// column is. The text is read when the tooltip opens, so a label reused for another row
+/// (as list rows are) needs nothing more.
+pub fn show_full_text_when_cut(label: &gtk::Label) {
+    label.set_has_tooltip(true);
+    label.connect_query_tooltip(|label, _, _, _, tooltip| {
+        if !label.layout().is_ellipsized() {
+            return false;
+        }
+        tooltip.set_text(Some(&label.label()));
+        true
+    });
+}

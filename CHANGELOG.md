@@ -7,6 +7,13 @@ becomes its release notes on GitHub.
 
 ## [Unreleased]
 
+### Changed
+
+- A file name cut short in a file pane shows in full when the pointer rests on it.
+- In the transfer panel, the status after each bar takes a share of the panel's width:
+  a narrow window leaves the room to the file names, a wide one shows the whole status.
+  Before, the status kept the same width and only the names were cut short.
+
 ## [0.31.4] - 2026-12-07
 
 ### Changed

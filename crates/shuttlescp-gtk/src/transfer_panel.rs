@@ -609,6 +609,68 @@ struct RowWidgets {
     when_done_actions: Rc<RefCell<WhenDone>>,
 }
 
+/// How wide a list's status text (the dim text after the bar) is, in pixels. It is the
+/// same on every row, so that the bars line up, and follows the list's width: a narrow
+/// panel leaves room for the names, a wide one shows more of the status.
+struct InfoWidth {
+    pixels: Cell<i32>,
+    /// The status labels of the list's rows, by the address of their list item.
+    labels: RefCell<HashMap<usize, gtk::Label>>,
+}
+
+/// The status width before the list's width is known (and the narrowest and widest).
+const INFO_WIDTH: i32 = 300;
+const INFO_WIDTH_MIN: i32 = 180;
+const INFO_WIDTH_MAX: i32 = 700;
+/// The share of the list's width the status text gets.
+const INFO_SHARE: i32 = 30;
+
+impl Default for InfoWidth {
+    fn default() -> Self {
+        Self {
+            pixels: Cell::new(INFO_WIDTH),
+            labels: RefCell::default(),
+        }
+    }
+}
+
+impl InfoWidth {
+    /// Give `label` the list's status width. Its text asks for no width of its own (it
+    /// is cut short instead), so every row's label is exactly as wide.
+    fn apply(&self, label: &gtk::Label) {
+        label.set_max_width_chars(1);
+        label.set_width_request(self.pixels.get());
+    }
+
+    /// Set the status width from the list's width, `width` pixels.
+    fn fit(&self, width: i32) {
+        let pixels = (width * INFO_SHARE / 100).clamp(INFO_WIDTH_MIN, INFO_WIDTH_MAX);
+        if pixels != self.pixels.replace(pixels) {
+            for label in self.labels.borrow().values() {
+                self.apply(label);
+            }
+        }
+    }
+}
+
+/// Have `list`'s status width follow its width: an empty drawing area laid over it is
+/// told each new size.
+fn follow_width(list: &gtk::ListView, info: &Rc<InfoWidth>) {
+    // The list sits in a scrolled window, in an overlay.
+    let Some(overlay) = list
+        .parent()
+        .and_then(|scrolled| scrolled.parent())
+        .and_downcast::<gtk::Overlay>()
+    else {
+        return;
+    };
+    let area = gtk::DrawingArea::new();
+    area.set_can_target(false);
+    let info = Rc::clone(info);
+    area.connect_resize(move |_, width, _| info.fit(width));
+    overlay.add_overlay(&area);
+}
+
 /// State shared by the panel and its list rows.
 #[derive(Default)]
 struct Shared {
@@ -770,10 +832,11 @@ impl Component for TransferPanel {
         }));
         let rows: [gio::ListStore; 3] =
             std::array::from_fn(|_| gio::ListStore::new::<glib::BoxedAnyObject>());
+        let info_widths: [Rc<InfoWidth>; 3] = std::array::from_fn(|_| Rc::default());
         let lists: [gtk::ListView; 3] = std::array::from_fn(|index| {
             let list = gtk::ListView::new(
                 Some(gtk::NoSelection::new(Some(rows[index].clone()))),
-                Some(row_factory(&shared)),
+                Some(row_factory(&shared, &info_widths[index])),
             );
             list.add_css_class("transfer-list");
             list
@@ -837,6 +900,12 @@ impl Component for TransferPanel {
             &queue_list,
         );
         let widgets = view_output!();
+        for (list, info) in [&queue_list, &completed_list, &failed_list]
+            .into_iter()
+            .zip(&info_widths)
+        {
+            follow_width(list, info);
+        }
         ComponentParts { model, widgets }
     }
 
@@ -3604,7 +3673,10 @@ fn item_row(job: &JobState, item: &ItemState, now: Instant) -> RowView {
 }
 
 /// The factory that builds, fills and recycles the list's rows.
-fn row_factory(shared: &Rc<RefCell<Shared>>) -> gtk::SignalListItemFactory {
+fn row_factory(
+    shared: &Rc<RefCell<Shared>>,
+    info_width: &Rc<InfoWidth>,
+) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     // The widgets of each row, by the address of its list item (stable while it lives).
     let rows: Rc<RefCell<HashMap<usize, RowWidgets>>> = Rc::default();
@@ -3613,12 +3685,17 @@ fn row_factory(shared: &Rc<RefCell<Shared>>) -> gtk::SignalListItemFactory {
     // object; this list has none, so each is a list item.
     let as_list_item = |object: &glib::Object| object.downcast_ref::<gtk::ListItem>().cloned();
     {
-        let rows = Rc::clone(&rows);
+        let (rows, info_width) = (Rc::clone(&rows), Rc::clone(info_width));
         factory.connect_setup(move |_, object| {
             let Some(list_item) = as_list_item(object) else {
                 return;
             };
             let (root, widgets) = build_row();
+            info_width.apply(&widgets.info);
+            info_width
+                .labels
+                .borrow_mut()
+                .insert(address(object), widgets.info.clone());
             list_item.set_child(Some(&root));
             list_item.set_activatable(false);
             rows.borrow_mut().insert(address(object), widgets);
@@ -3660,7 +3737,9 @@ fn row_factory(shared: &Rc<RefCell<Shared>>) -> gtk::SignalListItemFactory {
             }
         });
     }
+    let info_width = Rc::clone(info_width);
     factory.connect_teardown(move |_, object| {
+        info_width.labels.borrow_mut().remove(&address(object));
         rows.borrow_mut().remove(&address(object));
     });
     factory
@@ -3695,8 +3774,7 @@ fn build_row() -> (gtk::Box, RowWidgets) {
         .build();
     let info = gtk::Label::builder()
         .xalign(0.0)
-        .width_chars(44)
-        .max_width_chars(44)
+        // Its width is set by the list (see `InfoWidth`).
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .css_classes(["dim-label", "transfer-info"])
         .build();
