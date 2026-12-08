@@ -2625,6 +2625,7 @@ impl RelmColumn for NameColumn {
         let label = text_cell(0.0);
         label.set_margin_start(0);
         label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        crate::tooltip::show_full_text_when_cut(&label);
 
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         // Pressing the icon or the name drags the files; the rest of the cell starts a
