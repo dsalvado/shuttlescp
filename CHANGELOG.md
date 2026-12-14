@@ -7,6 +7,8 @@ becomes its release notes on GitHub.
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-14
+
 ### Added
 
 - Linux packages: a `.deb` for Ubuntu 24.04, Debian 13 and newer, and an `.rpm` for
@@ -840,7 +842,8 @@ The first public release: a public beta. Feedback and bug reports are welcome on
 - Update checks (Help › Check for Updates, and daily at startup, which can be turned
   off). Updates are installed only when signed with the ShuttleSCP release key.
 
-[Unreleased]: https://github.com/dsalvado/shuttlescp/compare/v0.31.6...HEAD
+[Unreleased]: https://github.com/dsalvado/shuttlescp/compare/v0.32.0...HEAD
+[0.32.0]: https://github.com/dsalvado/shuttlescp/compare/v0.31.6...v0.32.0
 [0.31.6]: https://github.com/dsalvado/shuttlescp/compare/v0.31.5...v0.31.6
 [0.31.5]: https://github.com/dsalvado/shuttlescp/compare/v0.31.4...v0.31.5
 [0.31.4]: https://github.com/dsalvado/shuttlescp/compare/v0.31.3...v0.31.4
