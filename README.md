@@ -112,6 +112,18 @@ The first run adds ShuttleSCP to your desktop's app launcher. It checks for new 
 new one in the status bar, and installs it only when it is signed with the ShuttleSCP
 release key. An update can wait until running transfers finish.
 
+Or install a package, which uses the system's own GTK (the package manager adds it if it
+is missing). Download the `.deb` or `.rpm` from the same release, then:
+
+```sh
+sudo apt install ./ShuttleSCP-*-amd64.deb        # Ubuntu 24.04, Debian 13 or newer
+sudo dnf install ./ShuttleSCP-*-x86_64.rpm       # Fedora 40 or newer
+sudo zypper install ./ShuttleSCP-*-x86_64.rpm    # openSUSE Tumbleweed
+```
+
+A packaged copy tells you about new versions but does not replace itself: install the
+new package the same way. Older systems (Ubuntu 22.04, Debian 12) need the AppImage.
+
 ### macOS
 
 Download the disk image (`.dmg`) from the [ShuttleSCP web page](https://shuttlescp.dsalvado.ca/)
@@ -175,7 +187,7 @@ cargo run --release
 ```
 
 The program is `target/release/shuttlescp`. To build the AppImage yourself, run
-`packaging/linux/build-appimage.sh`; on a Mac, `packaging/macos/build-dmg.sh` builds the
+`packaging/linux/build-appimage.sh` (`build-packages.sh` builds the .deb and .rpm); on a Mac, `packaging/macos/build-dmg.sh` builds the
 self-contained app and its disk image, and `packaging/macos/run-dev.sh` runs a debug
 build as an app (`cargo run` starts it without its Dock icon); on Windows,
 `packaging/windows/build-bundle.sh` and `build-installer.sh` build the program folder
@@ -198,8 +210,9 @@ for how releases are made, signed and published.
   depend on GTK, so other front ends can reuse it.
 - `crates/shuttlescp-gtk`: the front end for Linux, macOS and Windows, built with relm4
   and GTK 4.
-- `packaging/linux`, `packaging/macos`, `packaging/windows`: the AppImage, the macOS app
-  and disk image, and the Windows program folder and installer.
+- `packaging/linux`, `packaging/macos`, `packaging/windows`: the AppImage and the .deb
+  and .rpm packages, the macOS app and disk image, and the Windows program folder and
+  installer.
 
 Run the tests with `cargo test --workspace`.
 

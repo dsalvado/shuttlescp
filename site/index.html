@@ -238,6 +238,9 @@
       <a class="button" id="download-linux" data-umami-event="download-linux" href="https://github.com/dsalvado/shuttlescp/releases/latest">Download</a>
       <a class="button secondary" id="download-macos" data-umami-event="download-macos" href="https://github.com/dsalvado/shuttlescp/releases/latest" hidden>Download for macOS</a>
       <a class="button secondary" id="download-windows" data-umami-event="download-windows" href="https://github.com/dsalvado/shuttlescp/releases/latest" hidden>Download for Windows</a>
+      <!-- Shown once the latest release has the packages (script below). -->
+      <a id="download-deb" data-umami-event="download-deb" href="https://github.com/dsalvado/shuttlescp/releases/latest" hidden>.deb package</a>
+      <a id="download-rpm" data-umami-event="download-rpm" href="https://github.com/dsalvado/shuttlescp/releases/latest" hidden>.rpm package</a>
       <a id="all-releases" data-umami-event="all-releases" href="https://github.com/dsalvado/shuttlescp/releases">All releases</a>
       <a id="user-guide" data-umami-event="user-guide" href="help/">User guide</a>
       <a id="checksums" data-umami-event="checksums" href="https://github.com/dsalvado/shuttlescp/releases/latest" hidden>SHA-256 checksums</a>
@@ -297,6 +300,17 @@
   </ol>
   <p>It runs on 64-bit Linux from 2020 on: it is tested on Ubuntu 20.04, 22.04 and 24.04
     and on Debian 12 and 13, and Fedora, Linux Mint and the like work the same way.</p>
+  <!-- Shown once the latest release has the packages (script below). -->
+  <div id="install-linux-packages" hidden>
+  <p>Or install the package for your system instead: a smaller download that uses the system's
+    own GTK, which the package manager adds if it is missing. Download the .deb or .rpm above, then:</p>
+  <pre><code>sudo apt install ./ShuttleSCP-*-amd64.deb        # Ubuntu 24.04, Debian 13 or newer
+sudo dnf install ./ShuttleSCP-*-x86_64.rpm       # Fedora 40 or newer
+sudo zypper install ./ShuttleSCP-*-x86_64.rpm    # openSUSE Tumbleweed</code></pre>
+  <p>Double-clicking the file opens it in your software centre, which does the same. A package does
+    not update itself: ShuttleSCP tells you when there is a new version, and you install its
+    package the same way. On older systems (Ubuntu 22.04, Debian 12) use the AppImage.</p>
+  </div>
   <h3 class="platform" id="install-macos">macOS</h3>
   <ol>
     <li>Download the disk image (.dmg) above, open it and drag ShuttleSCP onto Applications.</li>
@@ -494,6 +508,8 @@ cargo run --release</code></pre>
       const appimage = release.assets.find((asset) => asset.name.endsWith(".AppImage"));
       const dmg = release.assets.find((asset) => asset.name.endsWith(".dmg"));
       const setup = release.assets.find((asset) => asset.name.endsWith("-windows-x64-setup.exe"));
+      const deb = release.assets.find((asset) => asset.name.endsWith("-amd64.deb"));
+      const rpm = release.assets.find((asset) => asset.name.endsWith("-x86_64.rpm"));
       const sums = release.assets.find((asset) => asset.name === "SHA256SUMS");
       const megabytes = (asset) => (asset.size / (1024 * 1024)).toFixed(0);
       const date = new Date(release.published_at).toLocaleDateString(undefined, {
@@ -515,6 +531,17 @@ cargo run --release</code></pre>
         offered.push(`Linux AppImage, 64-bit, ${megabytes(appimage)} MB`);
       } else {
         linux.href = release.html_url;
+      }
+      // The .deb and .rpm: links beside the AppImage, and their install steps.
+      const packages = [[deb, "download-deb"], [rpm, "download-rpm"]].filter(([asset]) => asset);
+      for (const [asset, id] of packages) {
+        const link = document.getElementById(id);
+        link.href = asset.browser_download_url;
+        link.hidden = false;
+      }
+      if (packages.length > 0) {
+        document.getElementById("install-linux-packages").hidden = false;
+        offered.push(`Linux .deb and .rpm, ${megabytes(packages[0][0])} MB`);
       }
       if (dmg) {
         macos.href = dmg.browser_download_url;

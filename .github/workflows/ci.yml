@@ -103,11 +103,33 @@ jobs:
           packaging/linux/test-old-distro.sh dist/ShuttleSCP-*-x86_64.AppImage ubuntu:22.04
           packaging/linux/test-old-distro.sh dist/ShuttleSCP-*-x86_64.AppImage debian:12
 
+      # The .deb and .rpm, from the program built above. They use the system's GTK; the
+      # test installs them on clean Ubuntu 24.04, Debian 13, Fedora and openSUSE systems
+      # (the window must appear) and checks Ubuntu 22.04 refuses them. See the scripts.
+      - name: Install the .deb and .rpm tools
+        run: cargo install --locked cargo-deb@3.8.0 cargo-generate-rpm@0.21.1
+
+      - name: Build the .deb and .rpm
+        run: SKIP_BUILD=1 packaging/linux/build-packages.sh
+
+      - name: Install them on Ubuntu, Debian, Fedora and openSUSE
+        run: packaging/linux/test-packages.sh
+
       - name: Keep it as an artifact
         uses: actions/upload-artifact@v7
         with:
           name: ShuttleSCP-AppImage
           path: dist/ShuttleSCP-*-x86_64.AppImage
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Keep the packages as an artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ShuttleSCP-packages
+          path: |
+            dist/ShuttleSCP-*-amd64.deb
+            dist/ShuttleSCP-*-x86_64.rpm
           retention-days: 14
           if-no-files-found: error
 

@@ -2,9 +2,10 @@
 #
 # Runs when a version tag such as "v0.9.0" is pushed (see docs/RELEASING.md). It checks
 # that the tag matches the version in Cargo.toml and that CHANGELOG.md describes it,
-# runs the tests, builds the AppImage, (on a Mac) the macOS disk image and (on Windows)
-# the Windows installer, writes and signs the update manifest, and publishes everything as a GitHub release whose notes
-# are the changelog's section.
+# runs the tests, builds the AppImage and the .deb and .rpm packages, (on a Mac) the
+# macOS disk image and (on Windows) the Windows installer, writes and signs the update
+# manifest, and publishes everything as a GitHub release whose notes are the changelog's
+# section.
 # Installed copies of ShuttleSCP then find the new version through the manifest.
 name: Release
 
@@ -189,6 +190,18 @@ jobs:
           packaging/linux/test-old-distro.sh dist/ShuttleSCP-*-x86_64.AppImage ubuntu:22.04
           packaging/linux/test-old-distro.sh dist/ShuttleSCP-*-x86_64.AppImage debian:12
 
+      # The .deb and .rpm, from the program built above. They use the system's GTK; the
+      # test installs them on clean Ubuntu 24.04, Debian 13, Fedora and openSUSE systems
+      # (the window must appear) and checks Ubuntu 22.04 refuses them. See the scripts.
+      - name: Install the .deb and .rpm tools
+        run: cargo install --locked cargo-deb@3.8.0 cargo-generate-rpm@0.21.1
+
+      - name: Build the .deb and .rpm
+        run: SKIP_BUILD=1 packaging/linux/build-packages.sh
+
+      - name: Install them on Ubuntu, Debian, Fedora and openSUSE
+        run: packaging/linux/test-packages.sh
+
       # v8 fails if the file does not match the checksum recorded when it was handed over.
       - name: Collect the macOS disk image
         uses: actions/download-artifact@v8
@@ -223,6 +236,9 @@ jobs:
           printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
           PUBLIC_KEY="$public_key" packaging/make-release-manifest.sh dist/ShuttleSCP-*-x86_64.AppImage "$key" \
             dist/ShuttleSCP-*-macos-arm64.dmg dist/ShuttleSCP-*-windows-x64-setup.exe
+          # The packages are in the checksums but not the manifest: an installed package
+          # is updated by downloading the new one, not by the app.
+          (cd dist && sha256sum ShuttleSCP-*-amd64.deb ShuttleSCP-*-x86_64.rpm >> SHA256SUMS)
 
       # gh is GitHub's command-line tool, already on the runner. The token is a
       # short-lived one GitHub makes for this run, limited by "permissions" above.
@@ -243,6 +259,8 @@ jobs:
             dist/ShuttleSCP-*-x86_64.AppImage \
             dist/ShuttleSCP-*-macos-arm64.dmg \
             dist/ShuttleSCP-*-windows-x64-setup.exe \
+            dist/ShuttleSCP-*-amd64.deb \
+            dist/ShuttleSCP-*-x86_64.rpm \
             dist/latest.json \
             dist/latest.json.sig \
             dist/SHA256SUMS

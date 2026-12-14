@@ -7,6 +7,15 @@ becomes its release notes on GitHub.
 
 ## [Unreleased]
 
+### Added
+
+- Linux packages: a `.deb` for Ubuntu 24.04, Debian 13 and newer, and an `.rpm` for
+  Fedora 40 and newer and openSUSE Tumbleweed, beside the AppImage. They use the system's
+  own GTK, which the package manager installs if it is missing, so they are much smaller
+  (about 7 MB). Install with `sudo apt install ./ShuttleSCP-…-amd64.deb` or
+  `sudo dnf install ./ShuttleSCP-…-x86_64.rpm`. A packaged copy tells you about new
+  versions; install the new package to update.
+
 ## [0.31.6] - 2026-12-14
 
 ### Security
