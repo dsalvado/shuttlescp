@@ -7,6 +7,21 @@ becomes its release notes on GitHub.
 
 ## [Unreleased]
 
+## [0.31.6] - 2026-12-14
+
+### Security
+
+- Updated the `ecdsa` and `p521` libraries, which SSH uses for ECDSA keys
+  (RUSTSEC-2026-0675, RUSTSEC-2026-0662): signing with a P-521 key in some ways could
+  reveal the private key.
+- Updated `russh` (SSH) to 0.66, which fixes GHSA-x27v-4rm5-89m6 and
+  GHSA-x28r-6p66-v6mv. Neither affected ShuttleSCP: it does not use SSH certificates
+  or russh's agent server.
+
+### Changed
+
+- Libraries updated: `serde`, `getrandom`, `ureq`, `jiff` 1.1 and `file_icon_provider`.
+
 ## [0.31.5] - 2026-12-08
 
 ### Changed
@@ -816,7 +831,8 @@ The first public release: a public beta. Feedback and bug reports are welcome on
 - Update checks (Help › Check for Updates, and daily at startup, which can be turned
   off). Updates are installed only when signed with the ShuttleSCP release key.
 
-[Unreleased]: https://github.com/dsalvado/shuttlescp/compare/v0.31.5...HEAD
+[Unreleased]: https://github.com/dsalvado/shuttlescp/compare/v0.31.6...HEAD
+[0.31.6]: https://github.com/dsalvado/shuttlescp/compare/v0.31.5...v0.31.6
 [0.31.5]: https://github.com/dsalvado/shuttlescp/compare/v0.31.4...v0.31.5
 [0.31.4]: https://github.com/dsalvado/shuttlescp/compare/v0.31.3...v0.31.4
 [0.31.3]: https://github.com/dsalvado/shuttlescp/compare/v0.31.2...v0.31.3
