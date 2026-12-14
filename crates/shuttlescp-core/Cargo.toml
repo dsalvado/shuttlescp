@@ -17,7 +17,7 @@ base64 = { version = "0.23", default-features = false, features = ["std"] }
 chacha20poly1305 = "0.11"
 dirs = "7"
 getrandom = { version = "0.4", features = ["std"] }
-russh = { version = "0.65", default-features = false, features = ["aws-lc-rs", "rsa", "flate2"] }
+russh = "0.66"
 russh-sftp = "4"
 # FTP and FTPS (explicit and implicit TLS), async on tokio, TLS by rustls with aws-lc-rs.
 # ("deprecated" enables implicit FTPS, which suppaftp marks as old-fashioned.)
