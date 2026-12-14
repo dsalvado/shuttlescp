@@ -320,7 +320,8 @@ pub enum TransferPanelMsg {
     ResumeChosen(Vec<String>),
     /// Forget the jobs interrupted in an earlier session.
     DiscardInterrupted,
-    /// Leave finished files out of the Queue (`true`), or show them again.
+    /// Leave finished files out of the Queue (`true`), or show them again. Sent by the
+    /// main window's "Hide finished files" box, which sits in the bottom tab row.
     HideFinished(bool),
     /// Give up every unfinished job (running or paused) before the app quits: stop
     /// them, forget their records and delete their partial files; then report
@@ -467,8 +468,6 @@ pub enum TransferPanelOutput {
     },
     /// [`TransferPanelMsg::DiscardAll`] is done.
     Discarded,
-    /// The user ticked or cleared "Hide finished files" (saved for new sessions).
-    HideFinishedChanged(bool),
     /// The number of jobs in the lists changed.
     Counts {
         /// Jobs still running.
@@ -586,6 +585,8 @@ struct RowWidgets {
     /// A file copied in parts: a bar per part, in place of `bar`.
     part_bars: gtk::Box,
     info: gtk::Label,
+    /// "When complete: 2 actions", on a job with When Done actions waiting.
+    badge: gtk::Label,
     status: gtk::Image,
     /// Raise Priority, on a file moving in parts or waiting for a place.
     raise: gtk::Button,
@@ -784,20 +785,6 @@ impl Component for TransferPanel {
                     set_label: &tr!("transfers-discard"),
                     set_tooltip_text: Some(&tr!("transfers-discard-tooltip")),
                     connect_clicked => TransferPanelMsg::DiscardInterrupted,
-                },
-            },
-            gtk::Box {
-                add_css_class: "compact-toolbar",
-                set_halign: gtk::Align::End,
-
-                gtk::CheckButton {
-                    set_label: Some(&tr!("transfers-hide-finished")),
-                    // Before `connect_toggled`, so starting ticked is not a change.
-                    set_active: hide_finished,
-                    set_tooltip_text: Some(&tr!("transfers-hide-finished-tooltip")),
-                    connect_toggled[sender] => move |check| {
-                        sender.input(TransferPanelMsg::HideFinished(check.is_active()));
-                    },
                 },
             },
             gtk::Overlay {
@@ -1118,8 +1105,6 @@ impl Component for TransferPanel {
             }
             TransferPanelMsg::HideFinished(hide) => {
                 self.shared.borrow_mut().hide_finished = hide;
-                // Sending fails only if the main window is gone; nothing to do then.
-                let _ = sender.output(TransferPanelOutput::HideFinishedChanged(hide));
                 let queued: Vec<u64> = self
                     .shared
                     .borrow()
@@ -2941,6 +2926,8 @@ struct RowView {
     parts: Vec<PartBar>,
     info: String,
     error: bool,
+    /// A job's When Done actions waiting: the badge's text and tooltip.
+    badge: Option<(String, String)>,
     status: Option<&'static str>,
     can_cancel: bool,
     /// What the Cancel button does, as its tooltip.
@@ -3014,6 +3001,11 @@ fn fill(widgets: &RowWidgets, shared: &Shared, key: RowKey, now: Instant) {
     // Its column is narrow: the whole text when it is cut short.
     widgets.info.set_tooltip_if_changed(Some(&row.info));
     set_class(&widgets.info, "error", row.error);
+    widgets.badge.set_visible(row.badge.is_some());
+    if let Some((text, tooltip)) = &row.badge {
+        widgets.badge.set_label(text);
+        widgets.badge.set_tooltip_if_changed(Some(tooltip));
+    }
     widgets.status.set_icon_name(row.status);
     widgets.cancel.set_visible(row.can_cancel);
     widgets
@@ -3288,7 +3280,11 @@ fn job_row(job: &JobState, now: Instant) -> RowView {
     } else {
         title
     };
+    // Actions waiting get a badge of their own (the whole list in its tooltip), so the
+    // progress text is not cut short; their other states are short, and stay in it.
+    let badge = when_done_badge(job);
     let (info, error) = match when_done_text(job) {
+        _ if badge.is_some() => (info, error),
         Some((text, failed)) if info.is_empty() => (text, error || failed),
         Some((text, failed)) => (format!("{info} \u{b7} {text}"), error || failed),
         None => (info, error),
@@ -3311,6 +3307,7 @@ fn job_row(job: &JobState, now: Instant) -> RowView {
         parts: Vec::new(),
         info,
         error,
+        badge,
         status,
         can_cancel: job.is_running() || job.paused,
         cancel_tooltip: if job.paused {
@@ -3421,6 +3418,18 @@ fn when_done_text(job: &JobState) -> Option<(String, bool)> {
             Some((text, false))
         }
     }
+}
+
+/// A job's badge for its When Done actions while they wait: the short text, "When
+/// complete: 2 actions", and the whole of [`when_done_text`] as its tooltip. `None`
+/// when none wait (and while they run, are done or failed: the line's text says so).
+fn when_done_badge(job: &JobState) -> Option<(String, String)> {
+    if !matches!(job.when_done_status, WhenDoneStatus::Waiting) || job.when_done.is_empty() {
+        return None;
+    }
+    let (tooltip, _) = when_done_text(job)?;
+    let count = i64::try_from(job.when_done.count()).unwrap_or(i64::MAX);
+    Some((tr!("when-done-badge", count = count), tooltip))
 }
 
 /// The text, error flag and icon of a finished job.
@@ -3609,6 +3618,7 @@ fn item_row(job: &JobState, item: &ItemState, now: Instant) -> RowView {
         },
         info,
         error,
+        badge: None,
         status,
         // A file or folder not done yet can be left out while the rest goes on; a file
         // being checked, its check (Verify now cannot be stopped: it is short or asked
@@ -3781,6 +3791,10 @@ fn build_row() -> (gtk::Box, RowWidgets) {
     show_status_on_hover(&info, &info);
     show_status_on_hover(&bar, &info);
     show_status_on_hover(&part_bars, &info);
+    let badge = gtk::Label::builder()
+        .css_classes(["when-done-badge"])
+        .visible(false)
+        .build();
     let status = gtk::Image::new();
     let raise = small_button("go-up-symbolic", Some(&tr!("item-raise-priority")));
     let pause = small_button("media-playback-pause-symbolic", Some(&tr!("job-pause")));
@@ -3803,6 +3817,7 @@ fn build_row() -> (gtk::Box, RowWidgets) {
     line.append(&bar);
     line.append(&part_bars);
     line.append(&info);
+    line.append(&badge);
     line.append(&end_slot);
 
     // The buttons trigger the panel's actions with the row they currently show.
@@ -3877,6 +3892,7 @@ fn build_row() -> (gtk::Box, RowWidgets) {
             bar,
             part_bars,
             info,
+            badge,
             status,
             raise,
             pause,
@@ -3898,6 +3914,19 @@ fn build_row() -> (gtk::Box, RowWidgets) {
 fn open_row_menu(line: &gtk::Box, menu: &gio::Menu, x: f64, y: f64) -> gtk::PopoverMenu {
     let popover = gtk::PopoverMenu::from_model(Some(menu));
     popover.add_css_class("transfer-menu");
+    // The sections' headings: labels of our own (see `heading_item`).
+    for (id, text) in [
+        (WHEN_DONE_HEADING, tr!("when-done-menu")),
+        (WAITING_HEADING, tr!("when-done-waiting-title")),
+    ] {
+        let heading = gtk::Label::builder()
+            .label(text)
+            .xalign(0.0)
+            .css_classes(["menu-heading"])
+            .build();
+        // False when the menu has no such section; nothing to do then.
+        let _ = popover.add_child(&heading, id);
+    }
     popover.set_has_arrow(false);
     popover.set_parent(line);
     // Rounded to the pixel the menu points at.
@@ -3909,6 +3938,23 @@ fn open_row_menu(line: &gtk::Box, menu: &gio::Menu, x: f64, y: f64) -> gtk::Popo
     });
     popover.popup();
     popover
+}
+
+/// Id of the "Actions when complete" heading in a transfer line's menu.
+const WHEN_DONE_HEADING: &str = "when-done-heading";
+/// Id of the "Waiting to run" heading in a transfer line's menu.
+const WAITING_HEADING: &str = "waiting-heading";
+
+/// A menu item standing for a section heading: [`open_row_menu`] puts a label of ours
+/// there. GTK's own section titles are centred, and cannot be moved to the left.
+///
+/// # Arguments
+///
+/// * `id` - Which heading, as [`open_row_menu`] knows it
+fn heading_item(id: &str) -> gio::MenuItem {
+    let item = gio::MenuItem::new(None, None);
+    item.set_attribute_value("custom", Some(&id.to_variant()));
+    item
 }
 
 /// A transfer line's right-click menu. On a job's line: Pause Transfer (running) and
@@ -3968,7 +4014,8 @@ fn row_menu(
                 }
             }
             if actions.n_items() > 0 {
-                menu.append_section(Some(&tr!("when-done-menu")), &actions);
+                actions.prepend_item(&heading_item(WHEN_DONE_HEADING));
+                menu.append_section(None, &actions);
             }
             if offers.undo {
                 let undo = gio::Menu::new();
@@ -3995,7 +4042,8 @@ fn row_menu(
                     ));
                 }
                 if undo.n_items() > 0 {
-                    menu.append_section(Some(&tr!("when-done-waiting-title")), &undo);
+                    undo.prepend_item(&heading_item(WAITING_HEADING));
+                    menu.append_section(None, &undo);
                 }
             }
         }
@@ -4414,6 +4462,31 @@ mod tests {
         job.when_done_status = WhenDoneStatus::Failed(String::from("name taken"));
         let (text, error) = when_done_text(&job).expect("text");
         assert!(text.contains("name taken") && error, "{text}");
+    }
+
+    #[test]
+    fn waiting_actions_get_a_badge_and_leave_the_line_text_alone() {
+        // Arrange: a running job with two actions waiting.
+        let mut job = job_with(&[(None, ItemKind::Folder, None)]);
+        assert_eq!(when_done_badge(&job), None);
+        job.when_done = WhenDone {
+            permissions: None,
+            delete_source: true,
+            rename: Some(String::from("Movies 2026")),
+        };
+
+        // Act
+        let (text, tooltip) = when_done_badge(&job).expect("badge");
+        let row = job_row(&job, Instant::now());
+
+        // Assert: a short count, the whole list in the tooltip, none of it in the line.
+        assert_eq!(text, "When complete: 2 actions");
+        assert!(tooltip.contains("Movies 2026"), "{tooltip}");
+        assert!(!row.info.contains("When complete"), "{}", row.info);
+        // Under way, the line's text says so instead.
+        job.when_done_status = WhenDoneStatus::Running(WhenDoneStep::Rename);
+        assert_eq!(when_done_badge(&job), None);
+        assert!(job_row(&job, Instant::now()).info.contains("renaming"));
     }
 
     #[test]

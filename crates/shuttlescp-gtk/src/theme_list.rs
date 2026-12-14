@@ -143,7 +143,7 @@ fn menu_order(themes: &[String], current: &ThemeChoice) -> (ThemeChoice, Vec<The
     (current.clone(), others)
 }
 
-/// One theme entry: a check mark slot, the theme name centred, and its colour swatch.
+/// One theme entry: a check mark slot, the theme name, and its colour swatch.
 ///
 /// # Arguments
 ///
@@ -159,13 +159,13 @@ fn theme_row(choice: &ThemeChoice, checked: bool, swatch: Option<Swatch>) -> gtk
             ThemeChoice::System => system_theme_label(),
             ThemeChoice::Named(name) => name.clone(),
         })
-        .xalign(0.5)
+        .xalign(0.0)
         .hexpand(true)
         .build();
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     content.append(&check);
     content.append(&label);
-    // Every row keeps the swatch's slot, so the names stay centred alike.
+    // Every row keeps the swatch's slot, so the swatches stay in one column.
     content.append(&swatch_area(swatch));
 
     let row = gtk::ListBoxRow::builder().child(&content).build();

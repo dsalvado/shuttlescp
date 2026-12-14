@@ -44,8 +44,8 @@ quit-paused =
        *[other] { $count } transferts sont en pause.
     }
 quit-unfinished = { $count } transferts ne sont pas terminés ({ $running } en cours, { $paused } en pause).
-quit-discard = Supprimer les fichiers partiels et quitter
-quit-keep = Conserver pour plus tard et quitter
+quit-discard = Supprimer et quitter
+quit-keep = Conserver et quitter
 
 passphrase-export-title = Exporter les sites
 passphrase-import-title = Importer des sites
@@ -213,6 +213,10 @@ pane-gathering = Collecte des informations...
 pane-gathering-tooltip = Collecte des informations
 pane-saved-gathering = Liste enregistrée du { $saved } · collecte des informations...
 pane-saved-stale = Liste enregistrée du { $saved } ; impossible de vérifier les changements : { $error }
+pane-back-tooltip = Précédent (Alt+Gauche)
+pane-forward-tooltip = Suivant (Alt+Droite)
+pane-up-tooltip = Remonter au dossier parent (Alt+Haut, Retour arrière)
+pane-home-tooltip = Dossier personnel (Alt+Origine)
 pane-refresh-tooltip = Actualiser
 pane-items =
     { $count ->
@@ -472,6 +476,7 @@ login-parts-per-file = Parties par fichier :
 login-save = Enregistrer
 login-tab-direct = Direct
 login-site-to-site-intro = Les copies entre les deux serveurs passent par cet ordinateur. Choisissez un site enregistré pour chaque connexion, puis Connexion.
+login-pair-none = Aucun site enregistré. Enregistrez-en d’abord un dans l’onglet Direct.
 login-connection-1 = Connexion 1
 login-connection-1-tooltip = Affichée dans le volet de gauche
 login-detail-protocol = Protocole :
@@ -791,6 +796,10 @@ when-done-delete-title = Supprimer la source une fois terminé
 when-done-delete-question = Supprimer { $subject } de { $place } une fois terminé ?
 when-done-delete-detail = Une fois tous les fichiers arrivés (et vérifiés), l’original est supprimé. Cette action est irréversible.
 when-done-line = Une fois terminé : { $actions }
+when-done-badge = Une fois terminé : { $count ->
+        [one] 1 action
+       *[other] { $count } actions
+    }
 when-done-part-permissions = changer les permissions
 when-done-part-delete = supprimer la source
 when-done-part-rename = renommer en « { $name } »

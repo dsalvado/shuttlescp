@@ -1901,9 +1901,11 @@ impl Component for LoginDialog {
                                     set_xalign: 0.0,
                                     add_css_class: "heading",
                                 },
-                                // A short list: room below for the picked site's details.
+                                // The list takes the room left above the picked site's
+                                // details, which stay at the bottom.
                                 gtk::ScrolledWindow {
                                     set_height_request: 150,
+                                    set_vexpand: true,
                                     set_hscrollbar_policy: gtk::PolicyType::Never,
                                     add_css_class: "frame",
                                     #[watch]
@@ -1916,8 +1918,6 @@ impl Component for LoginDialog {
                                 gtk::Grid {
                                     set_column_spacing: 10,
                                     set_row_spacing: 3,
-                                    set_vexpand: true,
-                                    set_valign: gtk::Align::Start,
                                     add_css_class: "site-details",
                                     attach[0, 0, 1, 1] = &gtk::Label {
                                         set_label: &tr!("login-detail-protocol"),
@@ -1991,9 +1991,11 @@ impl Component for LoginDialog {
                                     set_xalign: 0.0,
                                     add_css_class: "heading",
                                 },
-                                // A short list: room below for the picked site's details.
+                                // The list takes the room left above the picked site's
+                                // details, which stay at the bottom.
                                 gtk::ScrolledWindow {
                                     set_height_request: 150,
+                                    set_vexpand: true,
                                     set_hscrollbar_policy: gtk::PolicyType::Never,
                                     add_css_class: "frame",
                                     #[watch]
@@ -2006,8 +2008,6 @@ impl Component for LoginDialog {
                                 gtk::Grid {
                                     set_column_spacing: 10,
                                     set_row_spacing: 3,
-                                    set_vexpand: true,
-                                    set_valign: gtk::Align::Start,
                                     add_css_class: "site-details",
                                     attach[0, 0, 1, 1] = &gtk::Label {
                                         set_label: &tr!("login-detail-protocol"),
@@ -2288,6 +2288,18 @@ impl Component for LoginDialog {
             )
         };
         let pair_lists = [pair_list(0), pair_list(1)];
+        // Shown while no site is saved: they are saved on the Direct tab.
+        for list in &pair_lists {
+            let hint = gtk::Label::builder()
+                .label(tr!("login-pair-none"))
+                .wrap(true)
+                .justify(gtk::Justification::Center)
+                .margin_start(12)
+                .margin_end(12)
+                .css_classes(["dim-label"])
+                .build();
+            list.widget().set_placeholder(Some(&hint));
+        }
         // Clicking a line shows its details; its box ticks it for Resume or Discard.
         let unfinished_list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::Single)
@@ -3266,7 +3278,11 @@ impl SiteListInner {
 
     /// Fill the list from what it shows.
     fn draw(self: &Rc<Self>) {
-        self.list.remove_all();
+        // Row by row: `remove_all` would also take away the placeholder (some GTK 4
+        // versions count it as a child).
+        while let Some(row) = self.list.row_at_index(0) {
+            self.list.remove(&row);
+        }
         let shown = self.shown.borrow();
         let (book, selection) = &*shown;
         let rows = list_rows(book, self.with_new_site, &self.closed.borrow());

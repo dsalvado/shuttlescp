@@ -144,6 +144,15 @@ pub enum FilePaneMsg {
     RefreshAfterChange,
     /// Show this folder (e.g. where an interrupted transfer was, when it is resumed).
     GoTo(SidePath),
+    /// Back to the folder shown before (button, Alt+Left).
+    Back,
+    /// Forward again, after going back (button, Alt+Right).
+    Forward,
+    /// To the folder holding this one (button, Alt+Up, Backspace).
+    Up,
+    /// To the home folder: this computer's, or on a server the one it logged in to
+    /// (button, Alt+Home).
+    Home,
     /// A row was double-clicked or had Enter pressed on it (position in the sorted view).
     Activate(u32),
     /// The user picked the disk at this position in the disk drop-down.
@@ -485,6 +494,66 @@ pub struct FilePane {
     focus_after: Option<SidePath>,
     /// Items running transfers use; shared with the rows.
     in_use: Rc<InUseMarks>,
+    /// The folders Back and Forward go to.
+    history: History,
+}
+
+/// A step through the pane's [`History`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Back,
+    Forward,
+}
+
+/// The folders shown before the current one (Back) and, after going back, those that
+/// were shown after it (Forward), the nearest last in each.
+#[derive(Debug, Default)]
+struct History {
+    back: Vec<SidePath>,
+    forward: Vec<SidePath>,
+    /// Back or Forward under way: applied once its folder shows. A folder that cannot
+    /// be read never shows, so it leaves the history as it was.
+    step: Option<Step>,
+}
+
+impl History {
+    /// How many folders Back remembers.
+    const LIMIT: usize = 100;
+
+    /// The folder Back (or Forward) goes to, if any; the step counts once it shows.
+    fn start(&mut self, step: Step) -> Option<SidePath> {
+        let target = match step {
+            Step::Back => self.back.last(),
+            Step::Forward => self.forward.last(),
+        }
+        .cloned();
+        if target.is_some() {
+            self.step = Some(step);
+        }
+        target
+    }
+
+    /// The pane went from folder `from` to `to`. By Back or Forward, the folder left
+    /// goes on the other list; by anything else, on Back's, and Forward's is cleared.
+    fn moved(&mut self, from: SidePath, to: &SidePath) {
+        match self.step.take() {
+            Some(Step::Back) if self.back.last() == Some(to) => {
+                self.back.pop();
+                self.forward.push(from);
+            }
+            Some(Step::Forward) if self.forward.last() == Some(to) => {
+                self.forward.pop();
+                self.back.push(from);
+            }
+            _ => {
+                self.back.push(from);
+                self.forward.clear();
+            }
+        }
+        if self.back.len() > Self::LIMIT {
+            self.back.remove(0);
+        }
+    }
 }
 
 /// The actions of the right-click menu.
@@ -1179,6 +1248,36 @@ impl Component for FilePane {
 
                 gtk::Button {
                     set_has_frame: false,
+                    set_icon_name: "go-previous-symbolic",
+                    set_tooltip_text: Some(&tr!("pane-back-tooltip")),
+                    #[watch]
+                    set_sensitive: !model.history.back.is_empty(),
+                    connect_clicked => FilePaneMsg::Back,
+                },
+                gtk::Button {
+                    set_has_frame: false,
+                    set_icon_name: "go-next-symbolic",
+                    set_tooltip_text: Some(&tr!("pane-forward-tooltip")),
+                    #[watch]
+                    set_sensitive: !model.history.forward.is_empty(),
+                    connect_clicked => FilePaneMsg::Forward,
+                },
+                gtk::Button {
+                    set_has_frame: false,
+                    set_icon_name: "go-up-symbolic",
+                    set_tooltip_text: Some(&tr!("pane-up-tooltip")),
+                    #[watch]
+                    set_sensitive: model.current_dir.parent().is_some(),
+                    connect_clicked => FilePaneMsg::Up,
+                },
+                gtk::Button {
+                    set_has_frame: false,
+                    set_icon_name: "go-home-symbolic",
+                    set_tooltip_text: Some(&tr!("pane-home-tooltip")),
+                    connect_clicked => FilePaneMsg::Home,
+                },
+                gtk::Button {
+                    set_has_frame: false,
                     set_icon_name: "view-refresh-symbolic",
                     set_tooltip_text: Some(&tr!("pane-refresh-tooltip")),
                     connect_clicked => FilePaneMsg::Refresh,
@@ -1320,10 +1419,16 @@ impl Component for FilePane {
         let keys = gtk::EventControllerKey::new();
         {
             let sender = sender.clone();
-            keys.connect_key_pressed(move |_, key, _, _| {
+            keys.connect_key_pressed(move |_, key, _, modifiers| {
+                let alt = modifiers.contains(gdk::ModifierType::ALT_MASK);
                 let message = match key {
                     gdk::Key::Delete => FilePaneMsg::Request(JobKind::Delete),
                     gdk::Key::F2 => FilePaneMsg::Rename,
+                    gdk::Key::BackSpace => FilePaneMsg::Up,
+                    gdk::Key::Left if alt => FilePaneMsg::Back,
+                    gdk::Key::Right if alt => FilePaneMsg::Forward,
+                    gdk::Key::Up if alt => FilePaneMsg::Up,
+                    gdk::Key::Home if alt => FilePaneMsg::Home,
                     _ => return glib::Propagation::Proceed,
                 };
                 sender.input(message);
@@ -1368,6 +1473,7 @@ impl Component for FilePane {
             optional_columns,
             pending_drop: None,
             in_use: Rc::default(),
+            history: History::default(),
             actions,
             // The local pane has nowhere to copy to until a server is connected.
             peer_available: side == Side::Remote,
@@ -1418,6 +1524,22 @@ impl Component for FilePane {
                 self.request_listing(self.current_dir.clone(), &sender);
             }
             FilePaneMsg::GoTo(dir) => self.request_listing(dir, &sender),
+            FilePaneMsg::Back | FilePaneMsg::Forward => {
+                let step = if matches!(message, FilePaneMsg::Back) {
+                    Step::Back
+                } else {
+                    Step::Forward
+                };
+                if let Some(dir) = self.history.start(step) {
+                    self.request_listing(dir, &sender);
+                }
+            }
+            FilePaneMsg::Up => {
+                if let Some(parent) = self.current_dir.parent() {
+                    self.request_listing(parent, &sender);
+                }
+            }
+            FilePaneMsg::Home => self.request_listing(self.home(), &sender),
             FilePaneMsg::Activate(position) => {
                 // Build the target first: `item.borrow()` holds a borrow that must end
                 // before `self` is mutably borrowed by `request_listing`.
@@ -1854,8 +1976,21 @@ impl FilePane {
             dir: dir.clone(),
             disk_root,
         });
+        // Another folder than the one shown (not a refresh, nor the first listing).
+        if self.listed && dir != self.current_dir {
+            self.history.moved(self.current_dir.clone(), &dir);
+        }
         self.current_dir = dir;
         self.listed = true;
+    }
+
+    /// The folder Home goes to: on a server the one it logged in to, otherwise this
+    /// computer's home folder.
+    fn home(&self) -> SidePath {
+        match &self.remote {
+            Some(remote) => SidePath::Remote(remote.home().clone()),
+            None => SidePath::Local(glib::home_dir()),
+        }
     }
 }
 
@@ -2567,17 +2702,14 @@ fn bind_in_use(row: &Row, label: &gtk::Label) {
     }
 }
 
-/// Create the label used by the plain text columns.
+/// Create the label used by the plain text columns. No margin on the left, so the text
+/// starts where its column header's text does.
 ///
 /// # Arguments
 ///
 /// * `xalign` - Horizontal text alignment, 0.0 (left) to 1.0 (right)
 fn text_cell(xalign: f32) -> gtk::Label {
-    gtk::Label::builder()
-        .xalign(xalign)
-        .margin_start(6)
-        .margin_end(6)
-        .build()
+    gtk::Label::builder().xalign(xalign).margin_end(6).build()
 }
 
 /// Order two rows, keeping ".." before everything and using `compare` for the rest.
@@ -2901,6 +3033,69 @@ fn columns_menu(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn back_and_forward_retrace_the_folders_shown() {
+        // Arrange: /a, then /b, then /c.
+        let dir = |path: &str| SidePath::Local(PathBuf::from(path));
+        let mut history = History::default();
+        history.moved(dir("/a"), &dir("/b"));
+        history.moved(dir("/b"), &dir("/c"));
+
+        // Act and Assert: Back goes to /b, and once it shows, Forward offers /c.
+        assert_eq!(history.start(Step::Back), Some(dir("/b")));
+        history.moved(dir("/c"), &dir("/b"));
+        assert_eq!(history.back, [dir("/a")]);
+        assert_eq!(history.forward, [dir("/c")]);
+        // Forward goes back to /c.
+        assert_eq!(history.start(Step::Forward), Some(dir("/c")));
+        history.moved(dir("/b"), &dir("/c"));
+        assert_eq!(history.back, [dir("/a"), dir("/b")]);
+        assert!(history.forward.is_empty());
+        // Nothing to go forward to.
+        assert_eq!(history.start(Step::Forward), None);
+    }
+
+    #[test]
+    fn going_somewhere_new_clears_forward() {
+        let dir = |path: &str| SidePath::Local(PathBuf::from(path));
+        let mut history = History::default();
+        history.moved(dir("/a"), &dir("/b"));
+        history.start(Step::Back);
+        history.moved(dir("/b"), &dir("/a"));
+        assert_eq!(history.forward, [dir("/b")]);
+
+        // From /a into /x instead of Forward.
+        history.moved(dir("/a"), &dir("/x"));
+
+        assert_eq!(history.back, [dir("/a")]);
+        assert!(history.forward.is_empty());
+    }
+
+    #[test]
+    fn a_back_that_never_arrives_does_not_change_the_history() {
+        let dir = |path: &str| SidePath::Local(PathBuf::from(path));
+        let mut history = History::default();
+        history.moved(dir("/a"), &dir("/b"));
+
+        // Back to /a is asked for but cannot be read; the user opens /c instead.
+        history.start(Step::Back);
+        history.moved(dir("/b"), &dir("/c"));
+
+        // An ordinary move: /a is still there to go back to, behind /b.
+        assert_eq!(history.back, [dir("/a"), dir("/b")]);
+    }
+
+    #[test]
+    fn back_remembers_a_limited_number_of_folders() {
+        let dir = |n: usize| SidePath::Local(PathBuf::from(format!("/{n}")));
+        let mut history = History::default();
+        for n in 0..History::LIMIT + 5 {
+            history.moved(dir(n), &dir(n + 1));
+        }
+        assert_eq!(history.back.len(), History::LIMIT);
+        assert_eq!(history.back.first(), Some(&dir(5)));
+    }
 
     #[test]
     fn going_up_brings_the_folder_on_the_way_back_into_view() {
