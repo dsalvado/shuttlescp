@@ -12,6 +12,7 @@ how.
 
  you push a tag ─► Release workflow ─────► GitHub release:
    (v1.0.0)        test → build AppImage     ShuttleSCP-1.0.0-x86_64.AppImage
+                   → .deb and .rpm           ShuttleSCP-1.0.0-amd64.deb, -x86_64.rpm
                    → sign manifest           latest.json + latest.json.sig
                                              SHA256SUMS
                                                 │
@@ -34,8 +35,8 @@ The automation lives in `.github/workflows/`, as YAML files GitHub reads:
 
 | File | Runs when | Does |
 |---|---|---|
-| `ci.yml` | a push to `master`, or a pull request | formatting check, lint (clippy), tests on Linux, macOS and Windows; the AppImage, disk image and installer as artifacts |
-| `release.yml` | a tag like `v1.0.0` is pushed | tests, AppImage, macOS disk image, Windows installer, signed manifest, GitHub release |
+| `ci.yml` | a push to `master`, or a pull request | formatting check, lint (clippy), tests on Linux, macOS and Windows; the AppImage, .deb and .rpm (installed on clean systems), disk image and installer as artifacts |
+| `release.yml` | a tag like `v1.0.0` is pushed | tests, AppImage, .deb and .rpm, macOS disk image, Windows installer, signed manifest, GitHub release |
 | `pages.yml` | `site/` changes on `master` | publishes the web page at https://shuttlescp.dsalvado.ca/ |
 
 Each workflow has **jobs**; each job runs on a **runner**, a fresh virtual machine GitHub
@@ -175,6 +176,10 @@ is missing or does not match the app's public key.
 - **Check it**: `packaging/linux/check-appimage.sh dist/ShuttleSCP-*-x86_64.AppImage`
   runs the checks CI and the release run on every AppImage (GTK's add-ons inside, no
   forced theme or display backend).
+- **Build and test the .deb and .rpm**: `packaging/linux/build-packages.sh`, then
+  `packaging/linux/test-packages.sh` (Docker) installs them on clean systems as the
+  release workflow does. They are in `SHA256SUMS` but not in `latest.json`: a packaged
+  copy does not update itself.
 - **Build the macOS app and disk image** (on a Mac): `packaging/macos/build-dmg.sh` makes
   `dist/ShuttleSCP-<version>-macos-arm64.dmg` as the release workflow does; the release
   builds it on GitHub's macos-14 runner, so the app runs on macOS 14 or newer (a build on

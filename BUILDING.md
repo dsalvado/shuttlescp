@@ -57,6 +57,28 @@ systems with the same or a newer C library than the one it was built on, so offi
 releases are built on Ubuntu 24.04 by the release workflow; see
 [docs/RELEASING.md](docs/RELEASING.md).
 
+## .deb and .rpm packages
+
+```sh
+cargo install cargo-deb cargo-generate-rpm   # once
+packaging/linux/build-packages.sh
+```
+
+This builds the release program and packs it as `dist/ShuttleSCP-<version>-amd64.deb`
+and `dist/ShuttleSCP-<version>-x86_64.rpm` (`SKIP_BUILD=1` packs an existing
+`target/release/shuttlescp`). Unlike the AppImage they hold only ShuttleSCP's own files
+and use the system's GTK: their dependencies are read from the built program, so the
+package manager installs GTK 4 when it is missing and refuses a system whose GTK or C
+library is too old. Which files go where is set at the end of
+`crates/shuttlescp-gtk/Cargo.toml`. `packaging/linux/test-packages.sh` installs both on
+clean Ubuntu 24.04, Debian 13, Fedora and openSUSE containers (Docker), starts the app
+and removes it again, and checks that Ubuntu 22.04 refuses the .deb.
+
+A copy installed from a package (under `/usr`) does not write its own launcher entry and
+icon into the home folder, as other copies do (see `desktop_entry.rs`): the package
+installs them for every user. It does not update itself either; it points to the
+download page.
+
 ## Windows
 
 ShuttleSCP builds on Windows against GTK 4 from [MSYS2](https://www.msys2.org) (its
