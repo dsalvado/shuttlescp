@@ -7,6 +7,8 @@ becomes its release notes on GitHub.
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-15
+
 ### Added
 
 - Back, Forward, Up and Home buttons above each file pane, with the keys Alt+←, Alt+→,
@@ -864,7 +866,8 @@ The first public release: a public beta. Feedback and bug reports are welcome on
 - Update checks (Help › Check for Updates, and daily at startup, which can be turned
   off). Updates are installed only when signed with the ShuttleSCP release key.
 
-[Unreleased]: https://github.com/dsalvado/shuttlescp/compare/v0.32.0...HEAD
+[Unreleased]: https://github.com/dsalvado/shuttlescp/compare/v0.33.0...HEAD
+[0.33.0]: https://github.com/dsalvado/shuttlescp/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/dsalvado/shuttlescp/compare/v0.31.6...v0.32.0
 [0.31.6]: https://github.com/dsalvado/shuttlescp/compare/v0.31.5...v0.31.6
 [0.31.5]: https://github.com/dsalvado/shuttlescp/compare/v0.31.4...v0.31.5
