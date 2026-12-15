@@ -44,8 +44,8 @@ quit-paused =
        *[other] { $count } transferencias están en pausa.
     }
 quit-unfinished = { $count } transferencias no han terminado ({ $running } en curso, { $paused } en pausa).
-quit-discard = Eliminar archivos parciales y salir
-quit-keep = Conservar para más tarde y salir
+quit-discard = Eliminar y salir
+quit-keep = Conservar y salir
 
 passphrase-export-title = Exportar sitios
 passphrase-import-title = Importar sitios
@@ -213,6 +213,10 @@ pane-gathering = Recopilando información...
 pane-gathering-tooltip = Recopilando información
 pane-saved-gathering = Lista guardada del { $saved } · recopilando información...
 pane-saved-stale = Lista guardada del { $saved }; no se pudieron comprobar los cambios: { $error }
+pane-back-tooltip = Atrás (Alt+Izquierda)
+pane-forward-tooltip = Adelante (Alt+Derecha)
+pane-up-tooltip = Subir a la carpeta que contiene esta (Alt+Arriba, Retroceso)
+pane-home-tooltip = Carpeta personal (Alt+Inicio)
 pane-refresh-tooltip = Actualizar
 pane-items =
     { $count ->
@@ -472,6 +476,7 @@ login-parts-per-file = Partes por archivo:
 login-save = Guardar
 login-tab-direct = Directo
 login-site-to-site-intro = Las copias entre los dos servidores pasan por este equipo. Elija un sitio guardado para cada conexión y luego Iniciar sesión.
+login-pair-none = Aún no hay sitios guardados. Guarde uno primero en la pestaña Directo.
 login-connection-1 = Conexión 1
 login-connection-1-tooltip = Se muestra en el panel izquierdo
 login-detail-protocol = Protocolo:
@@ -791,6 +796,10 @@ when-done-delete-title = Eliminar el origen al completar
 when-done-delete-question = ¿Eliminar { $subject } de { $place } al terminar?
 when-done-delete-detail = Cuando hayan llegado todos los archivos (y se hayan comprobado), se elimina el original. No se puede deshacer.
 when-done-line = Al completar: { $actions }
+when-done-badge = Al completar: { $count ->
+        [one] 1 acción
+       *[other] { $count } acciones
+    }
 when-done-part-permissions = cambiar permisos
 when-done-part-delete = eliminar el origen
 when-done-part-rename = renombrar a «{ $name }»

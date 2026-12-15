@@ -270,7 +270,6 @@ impl Session {
                     failed,
                 },
                 TransferPanelOutput::Discarded => AppMsg::TransfersDiscarded(id),
-                TransferPanelOutput::HideFinishedChanged(hide) => AppMsg::HideFinishedFiles(hide),
             });
         let (completed_page, failed_page) = transfers.model().history_pages();
         let transfer_pages: [gtk::Widget; 3] = [

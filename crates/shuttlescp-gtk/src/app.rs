@@ -448,6 +448,9 @@ pub struct App {
     disconnect_action: RelmAction<DisconnectAction>,
     /// The bottom panel: the log, then each session's transfer lists.
     bottom_panel: gtk::Notebook,
+    /// "Hide finished files", at the end of the bottom panel's tab row: one box for
+    /// every session's Queue, shown while a Queue is in front.
+    hide_finished_check: gtk::CheckButton,
     /// The main window, for dialogs.
     window: gtk::ApplicationWindow,
     /// Transfers running in all sessions.
@@ -595,12 +598,17 @@ impl SimpleComponent for App {
                         gtk::Separator {
                             set_orientation: gtk::Orientation::Vertical,
                         },
+                        // Only once changed from the default: a developer setting.
                         gtk::Label {
+                            #[watch]
+                            set_visible: model.logger.level() != LogLevel::default(),
                             #[watch]
                             set_label: &tr!("status-log-level", level = model.logger.level().label()),
                         },
                         gtk::Separator {
                             set_orientation: gtk::Orientation::Vertical,
+                            #[watch]
+                            set_visible: model.logger.level() != LogLevel::default(),
                         },
                         // Build info; full details on hover, the About dialog on click.
                         #[name = "build_label"]
@@ -671,6 +679,8 @@ impl SimpleComponent for App {
             });
         }
         let bottom_panel = bottom_panel(logger.file_path().map(Path::to_path_buf));
+        let hide_finished_check = hide_finished_check(config.hide_finished_files(), &sender);
+        bottom_panel.set_action_widget(&hide_finished_check, gtk::PackType::End);
         let bar = MenuBar::current();
         let menu_model = build_menu(bar);
         if bar == MenuBar::System {
@@ -763,6 +773,7 @@ impl SimpleComponent for App {
                 }),
             disconnect_action,
             bottom_panel: bottom_panel.clone(),
+            hide_finished_check,
             window: root.clone(),
             running_transfers,
             unfinished_transfers,
@@ -1068,7 +1079,10 @@ impl SimpleComponent for App {
                     session.refresh_panes(false);
                 }
             }
-            AppMsg::BottomTabSwitched => self.session_follows_transfers(),
+            AppMsg::BottomTabSwitched => {
+                self.session_follows_transfers();
+                self.show_hide_finished_check();
+            }
             #[cfg(debug_assertions)]
             AppMsg::GalleryFocusFirst => self.session_notebook.set_current_page(Some(0)),
             #[cfg(debug_assertions)]
@@ -1237,6 +1251,11 @@ impl SimpleComponent for App {
                 tracing::info!("hide finished files: {hide}");
                 self.config.set_hide_finished_files(hide);
                 self.save_config();
+                for session in &self.sessions {
+                    session
+                        .transfers
+                        .emit(crate::transfer_panel::TransferPanelMsg::HideFinished(hide));
+                }
             }
             AppMsg::ShowLoginAtStartup(show) => {
                 tracing::info!("show Login dialog at startup: {show}");
@@ -1693,6 +1712,16 @@ impl App {
             self.session_notebook
                 .set_current_page(u32::try_from(shown).ok());
         }
+    }
+
+    /// Show "Hide finished files" only while a session's Queue is the bottom panel's
+    /// front tab: it does nothing for the log, Completed or Failed.
+    fn show_hide_finished_check(&self) {
+        let front = self.bottom_panel.current_page();
+        let queue_in_front = self.sessions.iter().any(|session| {
+            front.is_some() && self.bottom_panel.page_num(&session.transfer_pages[0]) == front
+        });
+        self.hide_finished_check.set_visible(queue_in_front);
     }
 
     /// Bring a session's Queue tab forward in the bottom panel.
@@ -2376,6 +2405,27 @@ fn bottom_panel(log_path: Option<PathBuf>) -> gtk::Notebook {
     log_label.set_label(&tr!("panel-log"));
     panel.append_page(&log_tail(log_path), Some(&log_tab));
     panel
+}
+
+/// The "Hide finished files" box for the bottom panel's tab row. Hidden until a Queue
+/// tab comes forward (the panel opens on the log).
+///
+/// # Arguments
+///
+/// * `hide` - Whether it starts ticked (the user's last choice)
+/// * `sender` - Sender told when it is ticked or cleared
+fn hide_finished_check(hide: bool, sender: &ComponentSender<App>) -> gtk::CheckButton {
+    let check = gtk::CheckButton::builder()
+        .label(tr!("transfers-hide-finished"))
+        .tooltip_text(tr!("transfers-hide-finished-tooltip"))
+        // Before `connect_toggled`, so starting ticked is not a change.
+        .active(hide)
+        .visible(false)
+        .build();
+    check.add_css_class("hide-finished");
+    let sender = sender.clone();
+    check.connect_toggled(move |check| sender.input(AppMsg::HideFinishedFiles(check.is_active())));
+    check
 }
 
 /// Close the app gracefully on SIGHUP, SIGINT (Ctrl+C) and SIGTERM, so settings are saved

@@ -52,6 +52,13 @@ impl WhenDone {
         self.permissions.is_none() && !self.delete_source && self.rename.is_none()
     }
 
+    /// How many actions are waiting.
+    pub fn count(&self) -> usize {
+        usize::from(self.permissions.is_some())
+            + usize::from(self.delete_source)
+            + usize::from(self.rename.is_some())
+    }
+
     /// The actions in their order, in the interface language: "set permissions, delete
     /// the source, rename to “Movies 2026”"; empty when none.
     pub fn describe(&self) -> String {

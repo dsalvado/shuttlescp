@@ -44,8 +44,8 @@ quit-paused =
        *[other] { $count } transferências estão pausadas.
     }
 quit-unfinished = { $count } transferências não terminaram ({ $running } em andamento, { $paused } pausadas).
-quit-discard = Excluir arquivos parciais e sair
-quit-keep = Manter para depois e sair
+quit-discard = Excluir e sair
+quit-keep = Manter e sair
 
 passphrase-export-title = Exportar sites
 passphrase-import-title = Importar sites
@@ -213,6 +213,10 @@ pane-gathering = Coletando informações...
 pane-gathering-tooltip = Coletando informações
 pane-saved-gathering = Lista salva de { $saved } · coletando informações...
 pane-saved-stale = Lista salva de { $saved }; não foi possível verificar alterações: { $error }
+pane-back-tooltip = Voltar (Alt+Esquerda)
+pane-forward-tooltip = Avançar (Alt+Direita)
+pane-up-tooltip = Subir para a pasta que contém esta (Alt+Cima, Backspace)
+pane-home-tooltip = Pasta pessoal (Alt+Home)
 pane-refresh-tooltip = Atualizar
 pane-items =
     { $count ->
@@ -472,6 +476,7 @@ login-parts-per-file = Partes por arquivo:
 login-save = Salvar
 login-tab-direct = Direto
 login-site-to-site-intro = As cópias entre os dois servidores passam por este computador. Escolha um site salvo para cada conexão e depois Entrar.
+login-pair-none = Nenhum site salvo ainda. Salve um primeiro na aba Direto.
 login-connection-1 = Conexão 1
 login-connection-1-tooltip = Exibida no painel da esquerda
 login-detail-protocol = Protocolo:
@@ -791,6 +796,10 @@ when-done-delete-title = Excluir a origem ao concluir
 when-done-delete-question = Excluir { $subject } de { $place } ao concluir?
 when-done-delete-detail = Quando todos os arquivos tiverem chegado (e sido verificados), o original é excluído. Isso não pode ser desfeito.
 when-done-line = Ao concluir: { $actions }
+when-done-badge = Ao concluir: { $count ->
+        [one] 1 ação
+       *[other] { $count } ações
+    }
 when-done-part-permissions = alterar permissões
 when-done-part-delete = excluir a origem
 when-done-part-rename = renomear para “{ $name }”

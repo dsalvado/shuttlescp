@@ -44,8 +44,8 @@ quit-paused =
        *[other] { $count } Übertragungen sind angehalten.
     }
 quit-unfinished = { $count } Übertragungen sind nicht abgeschlossen ({ $running } laufend, { $paused } angehalten).
-quit-discard = Teildateien löschen und beenden
-quit-keep = Für später behalten und beenden
+quit-discard = Löschen und beenden
+quit-keep = Behalten und beenden
 
 passphrase-export-title = Sites exportieren
 passphrase-import-title = Sites importieren
@@ -213,6 +213,10 @@ pane-gathering = Informationen werden gesammelt...
 pane-gathering-tooltip = Informationen werden gesammelt
 pane-saved-gathering = Gespeicherte Liste vom { $saved } · Informationen werden gesammelt...
 pane-saved-stale = Gespeicherte Liste vom { $saved }; Änderungen konnten nicht geprüft werden: { $error }
+pane-back-tooltip = Zurück (Alt+Links)
+pane-forward-tooltip = Vorwärts (Alt+Rechts)
+pane-up-tooltip = Hoch zum übergeordneten Ordner (Alt+Hoch, Rücktaste)
+pane-home-tooltip = Persönlicher Ordner (Alt+Pos1)
 pane-refresh-tooltip = Aktualisieren
 pane-items =
     { $count ->
@@ -472,6 +476,7 @@ login-parts-per-file = Teile pro Datei:
 login-save = Speichern
 login-tab-direct = Direkt
 login-site-to-site-intro = Kopien zwischen den beiden Servern laufen über diesen Computer. Wählen Sie für jede Verbindung eine gespeicherte Site und dann Anmelden.
+login-pair-none = Noch keine gespeicherten Sites. Speichern Sie zuerst eine auf der Registerkarte „Direkt“.
 login-connection-1 = Verbindung 1
 login-connection-1-tooltip = Im linken Bereich angezeigt
 login-detail-protocol = Protokoll:
@@ -791,6 +796,10 @@ when-done-delete-title = Quelle löschen nach Abschluss
 when-done-delete-question = { $subject } von { $place } löschen, wenn fertig?
 when-done-delete-detail = Sobald alle Dateien angekommen sind (und geprüft wurden), wird das Original gelöscht. Das lässt sich nicht rückgängig machen.
 when-done-line = Nach Abschluss: { $actions }
+when-done-badge = Nach Abschluss: { $count ->
+        [one] 1 Aktion
+       *[other] { $count } Aktionen
+    }
 when-done-part-permissions = Berechtigungen setzen
 when-done-part-delete = Quelle löschen
 when-done-part-rename = umbenennen in „{ $name }“

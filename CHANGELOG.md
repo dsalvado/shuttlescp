@@ -7,6 +7,28 @@ becomes its release notes on GitHub.
 
 ## [Unreleased]
 
+### Added
+
+- Back, Forward, Up and Home buttons above each file pane, with the keys Alt+←, Alt+→,
+  Alt+↑ (or Backspace) and Alt+Home. Home is your home folder on this computer, or on a
+  server the folder you logged in to.
+
+### Changed
+
+- The file lists' column titles are easier to read, and line up with the values under
+  them.
+- "Hide finished files" moved into the row of transfer tabs, so the Queue no longer
+  gives it a line of its own. It is one setting for every connection.
+- A transfer with actions waiting for it to complete shows them as a small badge, "When
+  complete: 2 actions", with the list in its tooltip, instead of a line cut short.
+- The status bar shows the log level only once it is changed from the default, and the
+  update notice is easier to read in dark themes.
+- The transfer menu's headings are grey and on the left, like the other menus', and the
+  View menu's theme names are on the left too.
+- The Login dialog's tab switch looks the same in dark themes as in light ones, and the
+  site-to-site lists say where to save a site when there is none.
+- Shorter buttons in the Quit dialog: "Delete and Quit" and "Keep and Quit".
+
 ## [0.32.0] - 2026-12-14
 
 ### Added

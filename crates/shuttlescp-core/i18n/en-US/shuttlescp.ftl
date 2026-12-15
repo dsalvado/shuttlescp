@@ -60,8 +60,8 @@ quit-paused =
     }
 # Always 2 or more transfers.
 quit-unfinished = { $count } transfers are unfinished ({ $running } running, { $paused } paused).
-quit-discard = Delete Partial Files and Quit
-quit-keep = Keep for Later and Quit
+quit-discard = Delete and Quit
+quit-keep = Keep and Quit
 
 ## Exporting and importing sites (passphrase_dialog.rs).
 
@@ -274,6 +274,10 @@ pane-gathering = Gathering information...
 pane-gathering-tooltip = Gathering information
 pane-saved-gathering = Saved list from { $saved } · gathering information...
 pane-saved-stale = Saved list from { $saved }; could not check for changes: { $error }
+pane-back-tooltip = Back (Alt+Left)
+pane-forward-tooltip = Forward (Alt+Right)
+pane-up-tooltip = Up to the folder holding this one (Alt+Up, Backspace)
+pane-home-tooltip = Home folder (Alt+Home)
 pane-refresh-tooltip = Refresh
 pane-items =
     { $count ->
@@ -581,6 +585,7 @@ login-parts-per-file = Parts per file:
 login-save = Save
 login-tab-direct = Direct
 login-site-to-site-intro = Copies between the two servers are transferred through this computer. Pick a saved site for each connection, then Login.
+login-pair-none = No saved sites yet. Save one on the Direct tab first.
 login-connection-1 = Connection 1
 login-connection-1-tooltip = Shown in the left pane
 login-detail-protocol = Protocol:
@@ -966,6 +971,10 @@ when-done-delete-title = Delete the Source When Complete
 when-done-delete-question = Delete { $subject } from { $place } when done?
 when-done-delete-detail = Once every file has arrived (and has been checked), the original is deleted. This cannot be undone.
 when-done-line = When complete: { $actions }
+when-done-badge = When complete: { $count ->
+        [one] 1 action
+       *[other] { $count } actions
+    }
 when-done-part-permissions = set permissions
 when-done-part-delete = delete the source
 when-done-part-rename = rename to “{ $name }”
