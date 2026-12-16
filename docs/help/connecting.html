@@ -42,6 +42,17 @@ keeps your servers as <em>sites</em>, so you only type their details once.</p>
 sorted into folders: create one with the folder button below the list, and drag sites into
 it.</p>
 
+<h2 id="ssh-config">Hosts from <code>~/.ssh/config</code></h2>
+<p>If you already list servers in OpenSSH's <code>~/.ssh/config</code> (including
+<code>Include</code> files), ShuttleSCP shows those concrete <code>Host</code> entries in
+an <span class="ui">SSH Config</span> section on the <span class="ui">Direct</span> and
+<span class="ui">Site to site</span> tabs of the Login dialog. Select one and click
+<span class="ui">Login</span> to connect using its resolved address, port, user name, key
+files, <code>HostKeyAlias</code>, and <code>ProxyJump</code> hops.</p>
+<p>Entries from <code>~/.ssh/config</code> are read-only; click <span class="ui">Save as
+Site</span> to copy one into a saved site you can edit. Typing an SSH config alias into a
+site's <span class="ui">Host name</span> field resolves it the same way.</p>
+
 <h2 id="keys">Passwords and keys</h2>
 
 <p>An SSH server can check who you are in two ways:</p>

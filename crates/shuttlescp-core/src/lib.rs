@@ -4,6 +4,7 @@
 //! macOS ones) build on these modules and add only presentation:
 //!
 //! * [`sites`] / [`config`] - saved connection sites and user preferences (JSON files)
+//! * [`ssh_config`] - reading `~/.ssh/config` hosts and resolving OpenSSH directives
 //! * [`site_export`] - portable export / import with passphrase-encrypted passwords
 //! * [`secrets`] - passwords in the system's password store
 //! * [`remote`] - connecting over SFTP (SSH host-key checks) or FTP / FTPS (TLS certificate
@@ -37,5 +38,6 @@ pub mod secrets;
 pub mod session;
 pub mod site_export;
 pub mod sites;
+pub mod ssh_config;
 pub mod transfer;
 pub mod update;

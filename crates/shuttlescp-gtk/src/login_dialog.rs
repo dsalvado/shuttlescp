@@ -1,14 +1,19 @@
-//! The Login dialog: saved sites on the left (with Edit and Delete), the session details
-//! on the right (with Save and Cancel), and Import / Export / Login / Close at the bottom.
+//! The Login dialog: saved sites and `~/.ssh/config` hosts on the left (with Edit and
+//! Delete for saved sites), the session details on the right (with Save and Cancel, or
+//! Save as Site for read-only SSH config entries), and Import / Export / Login / Close
+//! at the bottom.
 //!
 //! The session fields stay disabled until the user clicks "New Site", or picks a saved
 //! site and clicks Edit. Passwords are kept in the desktop keyring; the form shows
 //! whether one is saved. SFTP and SCP sites can also log in with a private key file
-//! and the desktop's SSH agent; a protected key's passphrase is asked for when needed. The work itself (keyring, login, export / import) is done by
-//! `shuttlescp_core::session` and friends, run as background commands so the window never
-//! freezes, e.g. while the desktop asks to unlock the keyring. This file only presents it.
+//! and the desktop's SSH agent; a protected key's passphrase is asked for when needed.
+//! Entries read from `~/.ssh/config` are ready to connect directly (single-click to
+//! inspect, double-click or Login to connect) without saving them to `sites.json`. The
+//! work itself (keyring, login, export / import) is done by `shuttlescp_core::session`
+//! and friends, run as background commands so the window never freezes, e.g. while the
+//! desktop asks to unlock the keyring. This file only presents it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -30,6 +35,7 @@ use shuttlescp_core::sites::{
     MAX_PARTS_PER_FILE, Protocol, Site, SiteBook, SiteVerify, SshAuth, address_label, folder_name,
     join_folder, new_site_id, parent_folder,
 };
+use shuttlescp_core::ssh_config::{self, SshConfig, SshConfigHost};
 use shuttlescp_core::transfer::{self, JobKind, Side};
 
 use crate::confirm_dialog::{self, Confirmation};
@@ -50,6 +56,10 @@ const NEW_SITE_ICON: &str = "list-add-symbolic";
 const SITE_ICON: &str = "network-server-symbolic";
 /// Icon of a site folder.
 const FOLDER_ICON: &str = "folder-symbolic";
+/// Icon of the read-only `~/.ssh/config` section.
+const SSH_CONFIG_ICON: &str = "text-x-generic-symbolic";
+/// Icon of the reload button on the `~/.ssh/config` section header.
+const RELOAD_ICON: &str = "view-refresh-symbolic";
 /// Arrows of an open and a closed folder.
 const FOLDER_OPEN_ICON: &str = "pan-down-symbolic";
 const FOLDER_CLOSED_ICON: &str = "pan-end-symbolic";
@@ -81,6 +91,8 @@ pub enum Selection {
     Folder(String),
     /// A saved site, by index into the site book.
     Saved(usize),
+    /// A host read from `~/.ssh/config`, by its `Host` alias.
+    SshConfig(String),
 }
 
 /// What is dragged in the Direct tab's site list.
@@ -144,6 +156,10 @@ pub enum LoginMsg {
     },
     /// Store the edited or new site.
     Save,
+    /// Copy the selected `~/.ssh/config` entry into an editable new site form.
+    SaveAsSite,
+    /// Re-read hosts from `~/.ssh/config`.
+    ReloadSshConfig,
     /// Discard the edits in progress.
     Cancel,
     /// The protocol drop-down changed to this position.
@@ -242,6 +258,8 @@ pub enum LoginMsg {
 pub struct LoginInit {
     /// Path of the saved sites file.
     pub sites_path: PathBuf,
+    /// Path of the OpenSSH client config file (`~/.ssh/config`), if known.
+    pub ssh_config_path: Option<PathBuf>,
     /// Current "show the dialog at startup" preference.
     pub show_at_startup: bool,
     /// The unfinished transfers' records, shared with the transfer panels.
@@ -396,6 +414,10 @@ pub enum LoginCmd {
 pub struct LoginDialog {
     book: SiteBook,
     sites_path: PathBuf,
+    /// Path of `~/.ssh/config` (or test override), if known.
+    ssh_config_path: Option<PathBuf>,
+    /// Concrete host entries loaded from `~/.ssh/config`.
+    ssh_config_hosts: Vec<SshConfigHost>,
     selection: Selection,
     /// Whether the session fields can be changed.
     editing: bool,
@@ -457,34 +479,135 @@ pub struct LoginDialog {
 }
 
 impl LoginDialog {
-    /// The site a login under way is for: the current one of a pair, or the picked one.
-    fn login_site(&self) -> Option<&Site> {
-        self.group_login
-            .as_ref()
-            .map_or_else(|| self.selected_site(), |pair| Some(pair.current()))
+    /// Reload concrete host entries from `~/.ssh/config`.
+    ///
+    /// When `notify` is true (manual reload), reports the result in the status line.
+    fn reload_ssh_config(&mut self, notify: bool) {
+        let Some(path) = &self.ssh_config_path else {
+            self.ssh_config_hosts.clear();
+            return;
+        };
+        match SshConfig::load(path) {
+            Ok(config) => {
+                for warning in config.warnings() {
+                    tracing::warn!("ssh config: {warning}");
+                }
+                self.ssh_config_hosts = config.list_hosts();
+                tracing::debug!(
+                    "loaded {} SSH config hosts from {}",
+                    self.ssh_config_hosts.len(),
+                    path.display()
+                );
+                if notify {
+                    self.status = tr!(
+                        "login-ssh-config-reloaded",
+                        count = self.ssh_config_hosts.len()
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!("cannot read {}: {error}", path.display());
+                self.ssh_config_hosts.clear();
+                if notify {
+                    self.status = tr!("login-ssh-config-load-failed", error = error.to_string());
+                }
+            }
+        }
+    }
+
+    /// Whether `id` belongs to a saved site in `sites.json` (never a read-only
+    /// `~/.ssh/config` entry).
+    fn is_saved_site_id(&self, id: &str) -> bool {
+        !ssh_config::is_ssh_config_site_id(id) && self.book.sites.iter().any(|site| site.id == id)
+    }
+
+    /// Find an `~/.ssh/config` entry matching a synthetic `ssh-config:<alias>` site id.
+    fn find_ssh_host_by_site_id(&self, id: &str) -> Option<&SshConfigHost> {
+        ssh_config::is_ssh_config_site_id(id)
+            .then(|| {
+                self.ssh_config_hosts
+                    .iter()
+                    .find(|host| host.site_id() == id)
+            })
+            .flatten()
+    }
+
+    /// Find a saved site or an `~/.ssh/config` host by its [`Site::id`].
+    fn find_site_by_id(&self, id: &str) -> Option<Site> {
+        if let Some(site) = self.book.sites.iter().find(|site| site.id == id) {
+            return Some(site.clone());
+        }
+        self.find_ssh_host_by_site_id(id)
+            .map(SshConfigHost::to_site)
+    }
+
+    /// The site a login under way is for: the current one of a pair, or the picked one
+    /// (saved site or `~/.ssh/config` host).
+    fn login_site(&self) -> Option<Site> {
+        self.group_login.as_ref().map_or_else(
+            || {
+                self.selected_site()
+                    .cloned()
+                    .or_else(|| self.selected_ssh_host().map(SshConfigHost::to_site))
+            },
+            |pair| Some(pair.current().clone()),
+        )
     }
 
     /// The two sites picked on the Site to site tab, if both are.
     fn pair_sites(&self) -> Option<[Site; 2]> {
-        Some([self.pair_site(0)?.clone(), self.pair_site(1)?.clone()])
+        Some([self.pair_site(0)?, self.pair_site(1)?])
     }
 
-    /// Where the site picked on a site-to-site list is in the site book, if it still is.
-    fn pair_index(&self, pane: usize) -> Option<usize> {
-        let id = self.pair_picks[pane].as_deref()?;
-        self.book.sites.iter().position(|site| site.id == id)
+    /// The selection of the site picked on a site-to-site list, if it still exists.
+    fn pair_selection(&self, pane: usize) -> Selection {
+        let Some(id) = self.pair_picks[pane].as_deref() else {
+            return Selection::Nothing;
+        };
+        if let Some(index) = self.book.sites.iter().position(|site| site.id == id) {
+            return Selection::Saved(index);
+        }
+        if let Some(host) = self.find_ssh_host_by_site_id(id) {
+            return Selection::SshConfig(host.alias.clone());
+        }
+        Selection::Nothing
     }
 
     /// The site picked on a site-to-site list, if it still exists.
-    fn pair_site(&self, pane: usize) -> Option<&Site> {
-        self.book.sites.get(self.pair_index(pane)?)
+    fn pair_site(&self, pane: usize) -> Option<Site> {
+        self.pair_picks[pane]
+            .as_deref()
+            .and_then(|id| self.find_site_by_id(id))
     }
 
     /// One line of the details under a site-to-site list, for the picked site: its
     /// protocol (and FTP encryption), address, user, and how it logs in. Blank until a
     /// site is picked.
     fn pair_detail(&self, pane: usize, detail: PairDetail) -> String {
-        let Some(site) = self.pair_site(pane) else {
+        let Some(id) = self.pair_picks[pane].as_deref() else {
+            return String::new();
+        };
+        if let Some(host) = self.find_ssh_host_by_site_id(id) {
+            return match detail {
+                PairDetail::Protocol => tr!("login-ssh-config-protocol"),
+                PairDetail::Address => {
+                    let address = format!("{}:{}", host.hostname, host.port);
+                    match &host.proxy_jump {
+                        Some(jump) => {
+                            tr!(
+                                "login-ssh-config-via",
+                                address = address,
+                                jump = jump.clone()
+                            )
+                        }
+                        None => address,
+                    }
+                }
+                PairDetail::User => host.effective_user().unwrap_or_default(),
+                PairDetail::Login => ssh_config_login_ways(host),
+            };
+        }
+        let Some(site) = self.book.sites.iter().find(|site| site.id == id) else {
             return String::new();
         };
         match detail {
@@ -592,11 +715,8 @@ impl LoginDialog {
 
     /// A site's name, or a note that it was deleted.
     fn site_name(&self, site_id: &str) -> String {
-        self.book
-            .sites
-            .iter()
-            .find(|site| site.id == site_id)
-            .map_or_else(|| tr!("login-deleted-site"), Site::label)
+        self.find_site_by_id(site_id)
+            .map_or_else(|| tr!("login-deleted-site"), |site| site.label())
     }
 
     /// Where an unfinished transfer runs: "site", or site to site "left ⇄ right".
@@ -641,11 +761,7 @@ impl LoginDialog {
             .iter()
             .chain([&first.site_id])
             .map(|id| {
-                self.book
-                    .sites
-                    .iter()
-                    .find(|site| &site.id == id)
-                    .cloned()
+                self.find_site_by_id(id)
                     .ok_or_else(|| tr!("login-unfinished-site-gone"))
             })
             .collect()
@@ -762,7 +878,7 @@ impl LoginDialog {
 
     /// Whether every one of these transfers lost a site it needs (it was deleted).
     fn unfinished_orphaned(&self, jobs: &[PendingJob]) -> bool {
-        let exists = |id: &String| self.book.sites.iter().any(|site| &site.id == id);
+        let exists = |id: &String| self.find_site_by_id(id).is_some();
         jobs.iter().all(|pending| {
             !exists(&pending.site_id) || pending.left_site_id.as_ref().is_some_and(|id| !exists(id))
         })
@@ -811,14 +927,14 @@ impl LoginDialog {
         });
     }
 
-    /// Refill both site-to-site lists from the site book, keeping their picks.
+    /// Refill both site-to-site lists from the site book and `~/.ssh/config`, keeping
+    /// their picks.
     fn fill_pair_lists(&self) {
         for (pane, list) in self.pair_lists.iter().enumerate() {
             list.fill(
                 &self.book,
-                &self
-                    .pair_index(pane)
-                    .map_or(Selection::Nothing, Selection::Saved),
+                &self.ssh_config_hosts,
+                &self.pair_selection(pane),
             );
         }
     }
@@ -831,7 +947,7 @@ impl LoginDialog {
             Selection::Saved(_) => self
                 .selected_site()
                 .map_or_else(String::new, |site| site.folder.clone()),
-            Selection::Nothing | Selection::NewSite => String::new(),
+            Selection::Nothing | Selection::NewSite | Selection::SshConfig(_) => String::new(),
         }
     }
 
@@ -860,8 +976,110 @@ impl LoginDialog {
     fn selected_site(&self) -> Option<&Site> {
         match self.selection {
             Selection::Saved(index) => self.book.sites.get(index),
-            Selection::Nothing | Selection::NewSite | Selection::Folder(_) => None,
+            Selection::Nothing
+            | Selection::NewSite
+            | Selection::Folder(_)
+            | Selection::SshConfig(_) => None,
         }
+    }
+
+    /// The `~/.ssh/config` host currently picked, if any.
+    fn selected_ssh_host(&self) -> Option<&SshConfigHost> {
+        match &self.selection {
+            Selection::SshConfig(alias) => self
+                .ssh_config_hosts
+                .iter()
+                .find(|host| &host.alias == alias),
+            Selection::Nothing
+            | Selection::NewSite
+            | Selection::Folder(_)
+            | Selection::Saved(_) => None,
+        }
+    }
+
+    /// Whether a read-only `~/.ssh/config` host is currently picked.
+    fn is_ssh_config_selected(&self) -> bool {
+        self.selected_ssh_host().is_some()
+    }
+
+    /// Whether either a saved site or an `~/.ssh/config` host is picked (Login and the
+    /// one-time password field apply).
+    fn selected_connectable(&self) -> bool {
+        self.selected_site().is_some() || self.selected_ssh_host().is_some()
+    }
+
+    /// Source file path of the picked `~/.ssh/config` entry, shortened with `~/`.
+    fn ssh_config_source(&self) -> String {
+        self.selected_ssh_host()
+            .and_then(|host| host.source.as_deref())
+            .map_or_else(|| String::from("~/.ssh/config"), shorten_home_path)
+    }
+
+    /// Bottom-left read-only note when an `~/.ssh/config` entry is picked.
+    fn ssh_config_readonly_status(&self) -> String {
+        tr!(
+            "login-ssh-config-readonly",
+            source = self.ssh_config_source()
+        )
+    }
+
+    /// Whether the picked `~/.ssh/config` entry uses `ProxyJump`.
+    fn ssh_config_has_proxy_jump(&self) -> bool {
+        self.selected_ssh_host()
+            .is_some_and(|host| host.proxy_jump.is_some())
+    }
+
+    /// `ProxyJump` value of the picked `~/.ssh/config` entry.
+    fn ssh_config_proxy_jump_text(&self) -> String {
+        self.selected_ssh_host()
+            .and_then(|host| host.proxy_jump.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether the picked `~/.ssh/config` entry sets `HostKeyAlias`.
+    fn ssh_config_has_host_key_alias(&self) -> bool {
+        self.selected_ssh_host()
+            .is_some_and(|host| host.host_key_alias.is_some())
+    }
+
+    /// `HostKeyAlias` value of the picked `~/.ssh/config` entry.
+    fn ssh_config_host_key_alias_text(&self) -> String {
+        self.selected_ssh_host()
+            .and_then(|host| host.host_key_alias.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether the picked `~/.ssh/config` entry has multiple `IdentityFile`s or
+    /// `IdentitiesOnly yes`.
+    fn ssh_config_has_extra_keys(&self) -> bool {
+        self.selected_ssh_host()
+            .is_some_and(|host| host.identities_only || host.identity_files.len() > 1)
+    }
+
+    /// Summary of extra `IdentityFile`s / `IdentitiesOnly` for the picked `~/.ssh/config`
+    /// entry.
+    fn ssh_config_extra_keys_text(&self) -> String {
+        let Some(host) = self.selected_ssh_host() else {
+            return String::new();
+        };
+        let keys = host
+            .identity_files
+            .iter()
+            .map(|path| shorten_home_path(path))
+            .collect::<Vec<_>>()
+            .join(", ");
+        match (host.identities_only, keys.is_empty()) {
+            (true, true) => tr!("login-ssh-config-identities-only-none"),
+            (true, false) => tr!("login-ssh-config-identities-only", keys = keys),
+            (false, false) => keys,
+            (false, true) => String::new(),
+        }
+    }
+
+    /// Whether the picked `~/.ssh/config` entry uses unsupported `ProxyCommand`.
+    fn ssh_config_has_proxy_command(&self) -> bool {
+        self.selected_ssh_host()
+            .is_some_and(|host| host.proxy_command.is_some())
     }
 
     /// Whether the picked site has a password in the keyring.
@@ -869,9 +1087,35 @@ impl LoginDialog {
         self.selected_site().is_some_and(|site| site.password_saved)
     }
 
-    /// Show the picked site's details (blank for nothing or "New Site"), always clearing
-    /// the typed password. Editing starts only for "New Site".
+    /// Show the picked site's or `~/.ssh/config` host's details (blank for nothing or
+    /// "New Site"), always clearing the typed password. Editing starts only for "New
+    /// Site".
     fn load_form(&mut self) {
+        if let Some(host) = self.selected_ssh_host().cloned() {
+            self.protocol = Protocol::Sftp;
+            self.ftp = FtpOptions::default();
+            self.port = host.port;
+            self.files_at_once = DEFAULT_FILES_AT_ONCE;
+            self.parts_per_file = DEFAULT_PARTS_PER_FILE;
+            self.verify = SiteVerify::default();
+            self.advanced_open = false;
+            self.host.set_text(&host.hostname);
+            self.user
+                .set_text(host.effective_user().as_deref().unwrap_or(""));
+            self.alias.set_text(&host.alias);
+            self.description.set_text("");
+            self.password.set_text("");
+            self.key_file.set_text(
+                host.identity_files
+                    .first()
+                    .map_or_else(String::new, |path| shorten_home_path(path)),
+            );
+            self.use_agent = true;
+            self.pending_passphrase = None;
+            self.save_password = false;
+            self.editing = false;
+            return;
+        }
         let site = self.selected_site().cloned();
         self.protocol = site
             .as_ref()
@@ -930,7 +1174,8 @@ impl LoginDialog {
     /// * `selection` - What to pick
     fn select(&mut self, selection: Selection) {
         self.selection = selection;
-        self.site_list.fill(&self.book, &self.selection);
+        self.site_list
+            .fill(&self.book, &self.ssh_config_hosts, &self.selection);
         self.load_form();
     }
 
@@ -939,11 +1184,12 @@ impl LoginDialog {
         !self.host.text().trim().is_empty()
     }
 
-    /// Whether Login applies: on the Direct tab, a saved site is picked and nothing else
-    /// is going on; site to site, both sites are picked and nothing is going on.
+    /// Whether Login applies: on the Direct tab, a saved site or `~/.ssh/config` host is
+    /// picked and nothing else is going on; site to site, both sites are picked and
+    /// nothing is going on.
     fn can_login(&self) -> bool {
         match self.tab {
-            LoginTab::Direct => self.saved_site_idle(),
+            LoginTab::Direct => self.connectable_idle(),
             LoginTab::SiteToSite => !self.busy && self.pair_sites().is_some(),
             // Its own Resume and Discard buttons log in.
             LoginTab::Unfinished => false,
@@ -961,7 +1207,7 @@ impl LoginDialog {
         if self.busy || (self.group_login.is_none() && !self.can_login()) {
             return;
         }
-        let Some(site) = self.login_site().cloned() else {
+        let Some(site) = self.login_site() else {
             return;
         };
         // Site to site uses saved passwords and keys only (the password field belongs to
@@ -981,6 +1227,12 @@ impl LoginDialog {
             let result = session::login(&site, typed, passphrase, approved_key, prompter).await;
             LoginCmd::Connected(result.map(|remote| (site, remote)))
         });
+    }
+
+    /// Whether a saved site or `~/.ssh/config` host is picked and nothing else is going
+    /// on (Login applies).
+    fn connectable_idle(&self) -> bool {
+        self.selected_connectable() && !self.editing && !self.busy
     }
 
     /// Whether a saved site is picked and not being edited (Edit / Delete apply).
@@ -1092,7 +1344,8 @@ impl LoginDialog {
             Selection::Saved(_)
             | Selection::Nothing
             | Selection::NewSite
-            | Selection::Folder(_) => {
+            | Selection::Folder(_)
+            | Selection::SshConfig(_) => {
                 self.book.sites.push(site);
                 self.book.sites.len() - 1
             }
@@ -1604,10 +1857,10 @@ impl Component for LoginDialog {
                                         gtk::Entry::with_buffer(&model.password) {
                                             set_visibility: false,
                                             set_input_purpose: gtk::InputPurpose::Password,
-                                            // Usable for a picked saved site too, to log in with a
-                                            // password that is not saved.
+                                            // Usable for a picked saved site or SSH config host
+                                            // too, to log in with a password that is not saved.
                                             #[watch]
-                                            set_sensitive: model.editing || model.selected_site().is_some(),
+                                            set_sensitive: model.editing || model.selected_connectable(),
                                             #[watch]
                                             set_placeholder_text: Some(&model.password_placeholder()),
                                             // Enter in the password field logs in.
@@ -1687,10 +1940,14 @@ impl Component for LoginDialog {
                                     },
                                 },
 
-                                // Notes about the site, a few lines high.
+                                // Notes about the site, a few lines high (hidden for
+                                // read-only SSH config entries, which show their config
+                                // metadata below instead).
                                 gtk::Box {
                                     set_orientation: gtk::Orientation::Vertical,
                                     set_spacing: 2,
+                                    #[watch]
+                                    set_visible: !model.is_ssh_config_selected(),
 
                                     gtk::Label {
                                         set_label: &tr!("login-description"),
@@ -1716,10 +1973,120 @@ impl Component for LoginDialog {
                                     },
                                 },
 
+                                // Read-only SSH config details (source file, ProxyJump,
+                                // HostKeyAlias, extra keys / IdentitiesOnly, and
+                                // ProxyCommand hint), shown when an entry read from
+                                // `~/.ssh/config` is picked.
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Vertical,
+                                    set_spacing: 3,
+                                    add_css_class: "ssh-config-details",
+                                    #[watch]
+                                    set_visible: model.is_ssh_config_selected(),
+
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 8,
+
+                                        gtk::Label {
+                                            set_label: &tr!("login-ssh-config-detail-source"),
+                                            set_xalign: 0.0,
+                                            add_css_class: "dim-label",
+                                        },
+                                        gtk::Label {
+                                            set_xalign: 0.0,
+                                            set_hexpand: true,
+                                            set_ellipsize: gtk::pango::EllipsizeMode::Middle,
+                                            #[watch]
+                                            set_label: &model.ssh_config_source(),
+                                            #[watch]
+                                            set_tooltip_text: Some(&model.ssh_config_source()),
+                                        },
+                                    },
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 8,
+                                        #[watch]
+                                        set_visible: model.ssh_config_has_proxy_jump(),
+
+                                        gtk::Label {
+                                            set_label: &tr!("login-ssh-config-detail-jump"),
+                                            set_xalign: 0.0,
+                                            add_css_class: "dim-label",
+                                        },
+                                        gtk::Label {
+                                            set_xalign: 0.0,
+                                            set_hexpand: true,
+                                            set_ellipsize: gtk::pango::EllipsizeMode::End,
+                                            #[watch]
+                                            set_label: &model.ssh_config_proxy_jump_text(),
+                                            #[watch]
+                                            set_tooltip_text: Some(&model.ssh_config_proxy_jump_text()),
+                                        },
+                                    },
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 8,
+                                        #[watch]
+                                        set_visible: model.ssh_config_has_host_key_alias(),
+
+                                        gtk::Label {
+                                            set_label: &tr!("login-ssh-config-detail-host-key-alias"),
+                                            set_xalign: 0.0,
+                                            add_css_class: "dim-label",
+                                        },
+                                        gtk::Label {
+                                            set_xalign: 0.0,
+                                            set_hexpand: true,
+                                            set_ellipsize: gtk::pango::EllipsizeMode::End,
+                                            #[watch]
+                                            set_label: &model.ssh_config_host_key_alias_text(),
+                                            #[watch]
+                                            set_tooltip_text: Some(
+                                                &model.ssh_config_host_key_alias_text(),
+                                            ),
+                                        },
+                                    },
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 8,
+                                        #[watch]
+                                        set_visible: model.ssh_config_has_extra_keys(),
+
+                                        gtk::Label {
+                                            set_label: &tr!("login-ssh-config-detail-keys"),
+                                            set_xalign: 0.0,
+                                            add_css_class: "dim-label",
+                                        },
+                                        gtk::Label {
+                                            set_xalign: 0.0,
+                                            set_hexpand: true,
+                                            set_ellipsize: gtk::pango::EllipsizeMode::End,
+                                            #[watch]
+                                            set_label: &model.ssh_config_extra_keys_text(),
+                                            #[watch]
+                                            set_tooltip_text: Some(
+                                                &model.ssh_config_extra_keys_text(),
+                                            ),
+                                        },
+                                    },
+                                    gtk::Label {
+                                        set_label: &tr!("login-ssh-config-proxy-command-unsupported"),
+                                        set_xalign: 0.0,
+                                        set_wrap: true,
+                                        add_css_class: "hint",
+                                        add_css_class: "error",
+                                        #[watch]
+                                        set_visible: model.ssh_config_has_proxy_command(),
+                                    },
+                                },
+
                                 // Settings few sites need, folded away; open for a site that
                                 // changed them, so a changed setting is never out of sight.
                                 gtk::Expander {
                                     set_label: Some(&tr!("login-advanced")),
+                                    #[watch]
+                                    set_visible: !model.is_ssh_config_selected(),
                                     #[watch]
                                     set_expanded: model.advanced_open,
                                     connect_expanded_notify[sender] => move |expander| {
@@ -1820,8 +2187,10 @@ impl Component for LoginDialog {
                                     },
                                 },
 
-                                // Saved-password indicator (left; stays readable while the fields
-                                // are disabled) and Save / Cancel (right), along the bottom edge.
+                                // Saved-password or read-only SSH config indicator (left;
+                                // stays readable while the fields are disabled) and Save /
+                                // Cancel (or Save as Site) on the right, along the bottom
+                                // edge.
                                 gtk::Box {
                                     set_orientation: gtk::Orientation::Horizontal,
                                     set_spacing: 4,
@@ -1844,21 +2213,59 @@ impl Component for LoginDialog {
                                             set_label: &model.password_status(),
                                         },
                                     },
-                                    // Keeps the buttons right-aligned when the indicator is hidden.
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 4,
+                                        set_hexpand: true,
+                                        #[watch]
+                                        set_visible: model.is_ssh_config_selected(),
+
+                                        gtk::Image {
+                                            set_icon_name: Some(SSH_CONFIG_ICON),
+                                            add_css_class: "dim-label",
+                                        },
+                                        gtk::Label {
+                                            set_xalign: 0.0,
+                                            set_ellipsize: gtk::pango::EllipsizeMode::Middle,
+                                            add_css_class: "dim-label",
+                                            #[watch]
+                                            set_label: &model.ssh_config_readonly_status(),
+                                            #[watch]
+                                            set_tooltip_text: Some(
+                                                &model.ssh_config_readonly_status(),
+                                            ),
+                                        },
+                                    },
+                                    // Keeps the buttons right-aligned when neither indicator is shown.
                                     gtk::Box {
                                         set_hexpand: true,
                                         #[watch]
-                                        set_visible: model.selected_site().is_none(),
+                                        set_visible: !model.selected_connectable(),
                                     },
 
                                     gtk::Button {
+                                        set_label: &tr!("login-ssh-config-save-as-site"),
+                                        set_tooltip_text: Some(
+                                            &tr!("login-ssh-config-save-as-site-tooltip"),
+                                        ),
+                                        #[watch]
+                                        set_visible: model.is_ssh_config_selected(),
+                                        #[watch]
+                                        set_sensitive: !model.busy,
+                                        connect_clicked => LoginMsg::SaveAsSite,
+                                    },
+                                    gtk::Button {
                                         set_label: &tr!("login-save"),
+                                        #[watch]
+                                        set_visible: !model.is_ssh_config_selected(),
                                         #[watch]
                                         set_sensitive: model.editing && model.can_save(),
                                         connect_clicked => LoginMsg::Save,
                                     },
                                     gtk::Button {
                                         set_label: &tr!("dialog-cancel"),
+                                        #[watch]
+                                        set_visible: !model.is_ssh_config_selected(),
                                         #[watch]
                                         set_sensitive: model.editing,
                                         connect_clicked => LoginMsg::Cancel,
@@ -2260,6 +2667,7 @@ impl Component for LoginDialog {
     ) -> ComponentParts<Self> {
         let LoginInit {
             sites_path,
+            ssh_config_path,
             show_at_startup,
             pending,
         } = init;
@@ -2272,11 +2680,15 @@ impl Component for LoginDialog {
         let click_sender = sender.clone();
         let double_click_sender = sender.clone();
         let drop_sender = sender.clone();
+        let reload_sender = sender.clone();
         let site_list = SiteList::new(
             move |selection| click_sender.input(LoginMsg::SiteClicked(selection)),
             move |selection| double_click_sender.input(LoginMsg::SiteDoubleClicked(selection)),
             Some(Box::new(move |dragged, folder| {
                 drop_sender.input(LoginMsg::Dropped { dragged, folder });
+            })),
+            Some(Box::new(move || {
+                reload_sender.input(LoginMsg::ReloadSshConfig);
             })),
         );
         let pair_list = |pane: usize| {
@@ -2284,6 +2696,7 @@ impl Component for LoginDialog {
             SiteList::new(
                 move |selection| sender.input(LoginMsg::PairSitePicked { pane, selection }),
                 |_| {},
+                None,
                 None,
             )
         };
@@ -2319,6 +2732,8 @@ impl Component for LoginDialog {
         let mut model = Self {
             book,
             sites_path,
+            ssh_config_path,
+            ssh_config_hosts: Vec::new(),
             selection: Selection::Nothing,
             editing: false,
             protocol: Protocol::default(),
@@ -2352,6 +2767,7 @@ impl Component for LoginDialog {
             unfinished_list,
             tabs: None,
         };
+        model.reload_ssh_config(false);
         model.select(Selection::Nothing);
         model.fill_pair_lists();
         model.refresh_unfinished(&sender);
@@ -2390,10 +2806,24 @@ impl Component for LoginDialog {
         let _watch = crate::watchdog::handling("Login", &message);
         match message {
             LoginMsg::Show => {
-                // Reopen without half-finished edits: keep a picked saved site, drop the rest.
+                // Pick up any edits the user made to `~/.ssh/config` since the dialog
+                // last opened.
+                self.reload_ssh_config(false);
+                // Reopen without half-finished edits: keep a picked saved site, folder,
+                // or still-present SSH config entry; drop the rest.
                 let keep = match &self.selection {
                     Selection::Saved(_) | Selection::Folder(_) => self.selection.clone(),
-                    Selection::Nothing | Selection::NewSite => Selection::Nothing,
+                    Selection::SshConfig(alias)
+                        if self
+                            .ssh_config_hosts
+                            .iter()
+                            .any(|host| &host.alias == alias) =>
+                    {
+                        self.selection.clone()
+                    }
+                    Selection::Nothing | Selection::NewSite | Selection::SshConfig(_) => {
+                        Selection::Nothing
+                    }
                 };
                 self.select(keep);
                 self.group_login = None;
@@ -2412,7 +2842,9 @@ impl Component for LoginDialog {
                 root.present();
             }
             LoginMsg::Close => root.close(),
-            LoginMsg::SiteDoubleClicked(selection @ Selection::Saved(_)) => {
+            LoginMsg::SiteDoubleClicked(
+                selection @ (Selection::Saved(_) | Selection::SshConfig(_)),
+            ) => {
                 // The first click of the double-click has already picked the site; this
                 // only makes sure, then logs in as the Login button would.
                 if !self.editing && !self.busy {
@@ -2547,13 +2979,76 @@ impl Component for LoginDialog {
             }
             LoginMsg::Dropped { dragged, folder } => self.drop_into(dragged, &folder),
             LoginMsg::Save => self.save(&sender),
+            LoginMsg::SaveAsSite => {
+                if !self.editing
+                    && !self.busy
+                    && let Some(host) = self.selected_ssh_host().cloned()
+                {
+                    self.selection = Selection::NewSite;
+                    self.site_list
+                        .fill(&self.book, &self.ssh_config_hosts, &self.selection);
+                    self.protocol = Protocol::Sftp;
+                    self.ftp = FtpOptions::default();
+                    self.port = host.port;
+                    self.files_at_once = DEFAULT_FILES_AT_ONCE;
+                    self.parts_per_file = DEFAULT_PARTS_PER_FILE;
+                    self.verify = SiteVerify::default();
+                    self.advanced_open = false;
+                    // Keep the alias as Host when advanced SSH config directives apply so
+                    // connecting continues to resolve ProxyJump / HostKeyAlias / multiple
+                    // keys via `~/.ssh/config`.
+                    let use_alias_as_host = host.proxy_jump.is_some()
+                        || host.host_key_alias.is_some()
+                        || host.identities_only
+                        || host.identity_files.len() > 1;
+                    self.host.set_text(if use_alias_as_host {
+                        &host.alias
+                    } else {
+                        &host.hostname
+                    });
+                    self.user
+                        .set_text(host.effective_user().as_deref().unwrap_or(""));
+                    self.alias.set_text(&host.alias);
+                    self.description.set_text("");
+                    self.password.set_text("");
+                    self.key_file.set_text(
+                        host.identity_files
+                            .first()
+                            .map_or_else(String::new, |path| path.display().to_string()),
+                    );
+                    self.use_agent = true;
+                    self.pending_passphrase = None;
+                    self.save_password = true;
+                    self.editing = true;
+                }
+            }
+            LoginMsg::ReloadSshConfig => {
+                if !self.editing && !self.busy {
+                    self.reload_ssh_config(true);
+                    let keep = match &self.selection {
+                        Selection::SshConfig(alias)
+                            if self
+                                .ssh_config_hosts
+                                .iter()
+                                .any(|host| &host.alias == alias) =>
+                        {
+                            self.selection.clone()
+                        }
+                        Selection::SshConfig(_) => Selection::Nothing,
+                        other => other.clone(),
+                    };
+                    self.select(keep);
+                    self.fill_pair_lists();
+                }
+            }
             LoginMsg::Cancel => {
                 // A new site is abandoned entirely; a saved one goes back to its details.
                 let back_to = match &self.selection {
                     Selection::NewSite => Selection::Nothing,
-                    Selection::Nothing | Selection::Saved(_) | Selection::Folder(_) => {
-                        self.selection.clone()
-                    }
+                    Selection::Nothing
+                    | Selection::Saved(_)
+                    | Selection::Folder(_)
+                    | Selection::SshConfig(_) => self.selection.clone(),
                 };
                 self.select(back_to);
             }
@@ -2643,12 +3138,22 @@ impl Component for LoginDialog {
                 }
             }
             LoginMsg::PairSitePicked { pane, selection } => {
-                if !self.busy
-                    && let Selection::Saved(index) = selection
-                    && let Some(site) = self.book.sites.get(index)
-                {
-                    self.pair_picks[pane] = Some(site.id.clone());
-                    self.fill_pair_lists();
+                if !self.busy {
+                    let picked_id = match selection {
+                        Selection::Saved(index) => {
+                            self.book.sites.get(index).map(|site| site.id.clone())
+                        }
+                        Selection::SshConfig(alias) => self
+                            .ssh_config_hosts
+                            .iter()
+                            .find(|host| host.alias == alias)
+                            .map(SshConfigHost::site_id),
+                        Selection::Nothing | Selection::NewSite | Selection::Folder(_) => None,
+                    };
+                    if let Some(id) = picked_id {
+                        self.pair_picks[pane] = Some(id);
+                        self.fill_pair_lists();
+                    }
                 }
             }
             LoginMsg::UnfinishedTicked { key, ticked } => {
@@ -2784,9 +3289,12 @@ impl Component for LoginDialog {
                             .group_login
                             .as_ref()
                             .is_some_and(GroupLogin::more_to_open);
-                        // The passphrase opened the key: save it if asked to.
+                        // The passphrase opened the key: save it if asked to (saved sites
+                        // only; read-only `~/.ssh/config` entries do not persist keyring
+                        // flags or rewrite `sites.json`).
                         if let Some(pending) = self.pending_passphrase.take()
                             && pending.save
+                            && self.is_saved_site_id(&site.id)
                         {
                             let (site_id, entry, label) = (
                                 site.id.clone(),
@@ -2844,11 +3352,12 @@ impl Component for LoginDialog {
                         let _ = sender.output(output);
                         root.close();
                     }
-                    Err(ConnectError::UnknownHostKey { fingerprint, key }) => {
+                    Err(ConnectError::UnknownHostKey {
+                        host,
+                        fingerprint,
+                        key,
+                    }) => {
                         self.status = tr!("login-waiting-key");
-                        let host = self
-                            .login_site()
-                            .map_or_else(String::new, |s| s.host.clone());
                         let question = tr!("login-trust-key-question", host = host);
                         let detail = tr!(
                             "login-trust-key-detail",
@@ -2904,17 +3413,21 @@ impl Component for LoginDialog {
                             .pending_passphrase
                             .take()
                             .is_some_and(|pending| pending.save);
+                        let allow_save = self
+                            .login_site()
+                            .is_some_and(|site| self.is_saved_site_id(&site.id));
                         self.status = tr!("login-waiting-passphrase");
                         let sender = sender.clone();
                         key_passphrase_dialog::ask(
                             root.upcast_ref(),
                             &path,
                             wrong,
+                            allow_save,
                             move |answer| {
                                 sender.input(match answer {
                                     Some(mut answer) => {
                                         // Keep the earlier "save" choice when asked again.
-                                        answer.save |= save;
+                                        answer.save = allow_save && (answer.save || save);
                                         LoginMsg::KeyPassphraseGiven(answer)
                                     }
                                     None => LoginMsg::Abandoned,
@@ -2953,7 +3466,8 @@ impl Component for LoginDialog {
                     });
                     // The list and form were drawn before the keyring answered: refresh
                     // the key icon, and the "Save password" box if this site is shown.
-                    self.site_list.fill(&self.book, &self.selection);
+                    self.site_list
+                        .fill(&self.book, &self.ssh_config_hosts, &self.selection);
                     if !self.editing && self.selected_site().is_some_and(|site| site.id == site_id)
                     {
                         self.save_password = saved;
@@ -2981,8 +3495,8 @@ impl Component for LoginDialog {
                 Ok(()) => {
                     if let Some(site) = self.book.sites.iter_mut().find(|site| site.id == site_id) {
                         site.ssh.passphrase_saved = true;
+                        self.write_sites("stored a key passphrase in the keyring");
                     }
-                    self.write_sites("stored a key passphrase in the keyring");
                 }
                 Err(error) => tracing::error!("cannot save the key passphrase: {error}"),
             },
@@ -3061,32 +3575,45 @@ enum ListRow {
     Folder(String),
     /// A saved site, by index into the site book.
     Site(usize),
+    /// Collapsible header for entries read from `~/.ssh/config`.
+    SshConfigHeader,
+    /// A host read from `~/.ssh/config`, by index into the loaded list.
+    SshConfigHost(usize),
 }
 
 impl ListRow {
-    /// What clicking the line picks.
-    fn selection(&self) -> Selection {
+    /// What clicking the line picks (`None` for the collapsible SSH config header).
+    fn selection(&self, ssh_hosts: &[SshConfigHost]) -> Option<Selection> {
         match self {
-            Self::NewSite => Selection::NewSite,
-            Self::Folder(path) => Selection::Folder(path.clone()),
-            Self::Site(index) => Selection::Saved(*index),
+            Self::NewSite => Some(Selection::NewSite),
+            Self::Folder(path) => Some(Selection::Folder(path.clone())),
+            Self::Site(index) => Some(Selection::Saved(*index)),
+            Self::SshConfigHeader => None,
+            Self::SshConfigHost(index) => ssh_hosts
+                .get(*index)
+                .map(|host| Selection::SshConfig(host.alias.clone())),
         }
     }
 }
 
 /// The lines of a site list, top to bottom: "New Site" if wanted, then each level's
 /// folders (by name) before its sites (in saved order), leaving out what is inside a
-/// closed folder. Each line comes with its depth.
+/// closed folder, followed by the collapsible `~/.ssh/config` section when any SSH
+/// config hosts are loaded. Each line comes with its depth.
 ///
 /// # Arguments
 ///
 /// * `book` - The saved sites and folders
+/// * `ssh_hosts` - Hosts loaded from `~/.ssh/config`
 /// * `with_new_site` - Whether to start with "New Site"
 /// * `closed` - The folders shown closed
+/// * `ssh_config_closed` - Whether the `~/.ssh/config` section is collapsed
 fn list_rows(
     book: &SiteBook,
+    ssh_hosts: &[SshConfigHost],
     with_new_site: bool,
     closed: &HashSet<String>,
+    ssh_config_closed: bool,
 ) -> Vec<(ListRow, usize)> {
     fn level(
         book: &SiteBook,
@@ -3113,16 +3640,27 @@ fn list_rows(
         rows.push((ListRow::NewSite, 0));
     }
     level(book, "", 0, closed, &mut rows);
+    if !ssh_hosts.is_empty() {
+        rows.push((ListRow::SshConfigHeader, 0));
+        if !ssh_config_closed {
+            for index in 0..ssh_hosts.len() {
+                rows.push((ListRow::SshConfigHost(index), 1));
+            }
+        }
+    }
     rows
 }
 
 /// Called with what a site or folder was dropped on: the folder it goes in.
 type OnDrop = Box<dyn Fn(Dragged, String)>;
+/// Called when the user clicks the reload button on the SSH config section header.
+type OnReload = Box<dyn Fn()>;
 
-/// The site list: on the Direct tab "New Site" then the saved sites in their folders,
-/// whose sites and folders can be dragged onto other folders; on the Site to site tab
-/// just the sites in their folders. Clicking a folder's arrow, or double-clicking it,
-/// opens or closes it.
+/// The site list: on the Direct tab "New Site", then the saved sites in their folders
+/// (whose sites and folders can be dragged onto other folders), then the read-only
+/// `~/.ssh/config` hosts; on the Site to site tab just the sites in their folders and
+/// `~/.ssh/config` hosts. Clicking a folder's arrow, or double-clicking it, opens or
+/// closes it; clicking the SSH Config header opens or closes that section.
 struct SiteList {
     inner: Rc<SiteListInner>,
 }
@@ -3136,10 +3674,14 @@ struct SiteListInner {
     rows: RefCell<Vec<ListRow>>,
     /// The folders shown closed.
     closed: RefCell<HashSet<String>>,
-    /// What the list shows, to draw it again when a folder opens or closes.
-    shown: RefCell<(SiteBook, Selection)>,
+    /// Whether the `~/.ssh/config` section is collapsed (open by default).
+    ssh_config_closed: Cell<bool>,
+    /// What the list shows, to draw it again when a folder or section opens or closes.
+    shown: RefCell<(SiteBook, Vec<SshConfigHost>, Selection)>,
     /// Where dragged sites and folders go; `None` turns dragging off.
     on_drop: Option<OnDrop>,
+    /// Called to reload `~/.ssh/config` from the section header button (Direct tab only).
+    on_reload_ssh_config: Option<OnReload>,
 }
 
 impl SiteList {
@@ -3155,10 +3697,13 @@ impl SiteList {
     ///   has reached `on_click`); double-clicked folders open or close instead
     /// * `on_drop` - Receives sites and folders dropped on a folder; `None` for a list
     ///   whose entries cannot be dragged. Its presence also gives the list "New Site".
+    /// * `on_reload_ssh_config` - Called when clicking the reload icon on the SSH config
+    ///   section header (`None` hides the button)
     fn new(
         on_click: impl Fn(Selection) + 'static,
         on_double_click: impl Fn(Selection) + 'static,
         on_drop: Option<OnDrop>,
+        on_reload_ssh_config: Option<OnReload>,
     ) -> Self {
         // GTK's own selection is off: it would also highlight whichever row merely has
         // keyboard focus (the first row when the dialog opens). The picked row is marked
@@ -3174,8 +3719,10 @@ impl SiteList {
             with_new_site,
             rows: RefCell::new(Vec::new()),
             closed: RefCell::new(HashSet::new()),
-            shown: RefCell::new((SiteBook::default(), Selection::Nothing)),
+            ssh_config_closed: Cell::new(false),
+            shown: RefCell::new((SiteBook::default(), Vec::new(), Selection::Nothing)),
             on_drop,
+            on_reload_ssh_config,
         });
 
         let weak = Rc::downgrade(&inner);
@@ -3185,7 +3732,12 @@ impl SiteList {
             };
             match inner.row(row.index()) {
                 Some(ListRow::Folder(path)) if !inner.with_new_site => inner.toggle(path),
-                Some(entry) => on_click(entry.selection()),
+                Some(ListRow::SshConfigHeader) => inner.toggle_ssh_config(),
+                Some(entry) => {
+                    if let Some(selection) = inner.selection_for(&entry) {
+                        on_click(selection);
+                    }
+                }
                 None => {}
             }
         });
@@ -3208,8 +3760,12 @@ impl SiteList {
             match entry {
                 // The site-to-site lists' single click has already done it.
                 Some(ListRow::Folder(path)) if inner.with_new_site => inner.toggle(path),
-                Some(ListRow::Folder(_)) | None => {}
-                Some(entry) => on_double_click(entry.selection()),
+                Some(ListRow::Folder(_) | ListRow::SshConfigHeader) | None => {}
+                Some(entry) => {
+                    if let Some(selection) = inner.selection_for(&entry) {
+                        on_double_click(selection);
+                    }
+                }
             }
         });
         list.add_controller(double_click);
@@ -3226,17 +3782,23 @@ impl SiteList {
         &self.inner.list
     }
 
-    /// Show `book` and highlight `selection` (nothing is highlighted for
-    /// [`Selection::Nothing`]), opening the folders around the highlighted entry.
+    /// Show `book` and `ssh_hosts`, and highlight `selection` (nothing is highlighted for
+    /// [`Selection::Nothing`]), opening the folders or SSH Config section around the
+    /// highlighted entry.
     ///
     /// # Arguments
     ///
     /// * `book` - The saved sites and folders
+    /// * `ssh_hosts` - Hosts loaded from `~/.ssh/config`
     /// * `selection` - Entry to highlight
-    fn fill(&self, book: &SiteBook, selection: &Selection) {
+    fn fill(&self, book: &SiteBook, ssh_hosts: &[SshConfigHost], selection: &Selection) {
         let folder = match selection {
             Selection::Saved(index) => book.sites.get(*index).map(|site| site.folder.as_str()),
             Selection::Folder(path) => Some(parent_folder(path)),
+            Selection::SshConfig(_) => {
+                self.inner.ssh_config_closed.set(false);
+                None
+            }
             Selection::Nothing | Selection::NewSite => None,
         };
         if let Some(mut folder) = folder {
@@ -3246,7 +3808,7 @@ impl SiteList {
                 folder = parent_folder(folder);
             }
         }
-        *self.inner.shown.borrow_mut() = (book.clone(), selection.clone());
+        *self.inner.shown.borrow_mut() = (book.clone(), ssh_hosts.to_vec(), selection.clone());
         self.inner.draw();
     }
 }
@@ -3259,6 +3821,12 @@ impl SiteListInner {
             .and_then(|index| self.rows.borrow().get(index).cloned())
     }
 
+    /// Selection corresponding to `entry` in the currently shown data.
+    fn selection_for(&self, entry: &ListRow) -> Option<Selection> {
+        let shown = self.shown.borrow();
+        entry.selection(&shown.1)
+    }
+
     /// Open a closed folder or close an open one. The list is drawn again once the
     /// click being handled is over: its row is about to be replaced.
     fn toggle(self: &Rc<Self>, path: String) {
@@ -3268,6 +3836,17 @@ impl SiteListInner {
                 closed.insert(path);
             }
         }
+        self.schedule_draw();
+    }
+
+    /// Collapse or expand the `~/.ssh/config` section.
+    fn toggle_ssh_config(self: &Rc<Self>) {
+        self.ssh_config_closed.set(!self.ssh_config_closed.get());
+        self.schedule_draw();
+    }
+
+    /// Redraw once the current click event has finished.
+    fn schedule_draw(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         gtk::glib::idle_add_local_once(move || {
             if let Some(inner) = weak.upgrade() {
@@ -3284,15 +3863,22 @@ impl SiteListInner {
             self.list.remove(&row);
         }
         let shown = self.shown.borrow();
-        let (book, selection) = &*shown;
-        let rows = list_rows(book, self.with_new_site, &self.closed.borrow());
-        // Sites line up with folders' icons, past their arrows, once there are folders.
+        let (book, ssh_hosts, selection) = &*shown;
+        let rows = list_rows(
+            book,
+            ssh_hosts,
+            self.with_new_site,
+            &self.closed.borrow(),
+            self.ssh_config_closed.get(),
+        );
+        // Sites line up with folders' icons, past their arrows, once there are folders
+        // (or the collapsible SSH Config header).
         let arrow_slot = rows
             .iter()
-            .any(|(row, _)| matches!(row, ListRow::Folder(_)));
-        for (entry, depth) in &rows {
-            let row = self.draw_row(book, entry, *depth, arrow_slot);
-            if &entry.selection() == selection {
+            .any(|(row, _)| matches!(row, ListRow::Folder(_) | ListRow::SshConfigHeader));
+        for (pos, (entry, depth)) in rows.iter().enumerate() {
+            let row = self.draw_row(book, ssh_hosts, entry, *depth, arrow_slot, pos > 0);
+            if entry.selection(ssh_hosts).as_ref() == Some(selection) {
                 row.add_css_class("picked");
             }
             self.list.append(&row);
@@ -3300,27 +3886,30 @@ impl SiteListInner {
         *self.rows.borrow_mut() = rows.into_iter().map(|(row, _)| row).collect();
     }
 
-    /// One line of the list: (for folders) an arrow, an icon, a name (for sites with
-    /// an alias, then their address), and a key icon for sites with a saved password;
-    /// indented by its depth. On the Direct tab its site or folder can be dragged, and
-    /// things can be dropped on it.
+    /// One line of the list: (for folders / SSH Config header) an arrow, an icon, a name
+    /// (for sites or SSH config entries with an alias, then their address), and a key
+    /// icon for sites with a saved password; indented by its depth. On the Direct tab
+    /// saved sites and folders can be dragged, and things can be dropped on them.
     fn draw_row(
         self: &Rc<Self>,
         book: &SiteBook,
+        ssh_hosts: &[SshConfigHost],
         entry: &ListRow,
         depth: usize,
         arrow_slot: bool,
+        after_saved: bool,
     ) -> gtk::ListBoxRow {
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         line.set_margin_start(i32::try_from(depth).unwrap_or(0) * FOLDER_INDENT);
-        let (icon, name, tooltip, has_password, dragged, folder) = match entry {
+        let (icon, name, tooltip, has_password, dragged, drop_folder, show_reload) = match entry {
             ListRow::NewSite => (
                 NEW_SITE_ICON,
                 new_site_label(),
                 None,
                 false,
                 None,
-                String::new(),
+                Some(String::new()),
+                false,
             ),
             ListRow::Folder(path) => {
                 let open = !self.closed.borrow().contains(path);
@@ -3351,7 +3940,8 @@ impl SiteListInner {
                     None,
                     false,
                     Some(Dragged::Folder(path.clone())),
-                    path.clone(),
+                    Some(path.clone()),
+                    false,
                 )
             }
             ListRow::Site(index) => {
@@ -3368,16 +3958,55 @@ impl SiteListInner {
                     site_tooltip(site),
                     site.password_saved,
                     Some(Dragged::Site(site.id.clone())),
-                    site.folder.clone(),
+                    Some(site.folder.clone()),
+                    false,
+                )
+            }
+            ListRow::SshConfigHeader => {
+                let open = !self.ssh_config_closed.get();
+                let arrow = gtk::Image::from_icon_name(if open {
+                    FOLDER_OPEN_ICON
+                } else {
+                    FOLDER_CLOSED_ICON
+                });
+                arrow.set_tooltip_text(Some(&if open {
+                    tr!("login-folder-close")
+                } else {
+                    tr!("login-folder-open")
+                }));
+                line.append(&arrow);
+                (
+                    SSH_CONFIG_ICON,
+                    tr!("login-ssh-config-section", count = ssh_hosts.len()),
+                    Some(tr!("login-ssh-config-section-tooltip")),
+                    false,
+                    None,
+                    None,
+                    self.on_reload_ssh_config.is_some(),
+                )
+            }
+            ListRow::SshConfigHost(index) => {
+                let host = &ssh_hosts[*index];
+                (
+                    SITE_ICON,
+                    host.alias.clone(),
+                    Some(ssh_config_tooltip(host)),
+                    false,
+                    None,
+                    None,
+                    false,
                 )
             }
         };
-        // A site with an alias also shows its address, greyed.
+        // A site or SSH config entry with an alias also shows its address, greyed.
         let address = match entry {
             ListRow::Site(index) if !book.sites[*index].alias.trim().is_empty() => {
                 Some(book.sites[*index].display_name())
             }
-            ListRow::NewSite | ListRow::Folder(_) | ListRow::Site(_) => None,
+            ListRow::SshConfigHost(index) => ssh_config_list_address(&ssh_hosts[*index]),
+            ListRow::NewSite | ListRow::Folder(_) | ListRow::Site(_) | ListRow::SshConfigHeader => {
+                None
+            }
         };
         line.append(&gtk::Image::from_icon_name(icon));
         // One label, so a long line cuts the address short before the alias.
@@ -3401,14 +4030,45 @@ impl SiteListInner {
             key.add_css_class("dim-label");
             line.append(&key);
         }
+        if show_reload {
+            let reload = gtk::Button::builder()
+                .icon_name(RELOAD_ICON)
+                .has_frame(false)
+                .css_classes(["ssh-config-reload"])
+                .tooltip_text(tr!("login-ssh-config-reload-tooltip"))
+                .build();
+            let weak = Rc::downgrade(self);
+            reload.connect_clicked(move |_| {
+                if let Some(inner) = weak.upgrade()
+                    && let Some(on_reload) = &inner.on_reload_ssh_config
+                {
+                    on_reload();
+                }
+            });
+            line.append(&reload);
+        }
         let row = gtk::ListBoxRow::builder().child(&line).build();
         row.set_tooltip_text(tooltip.as_deref());
-        if matches!(entry, ListRow::Folder(_)) {
-            row.add_css_class("folder");
+        match entry {
+            ListRow::Folder(_) => row.add_css_class("folder"),
+            ListRow::SshConfigHeader => {
+                // Keep "folder" too so `ui_gallery` skips collapsible headers when
+                // picking sites on the Site to site tab.
+                row.add_css_class("folder");
+                row.add_css_class("ssh-config-header");
+                if after_saved {
+                    row.add_css_class("after-saved");
+                }
+            }
+            ListRow::SshConfigHost(_) => row.add_css_class("ssh-config-host"),
+            ListRow::NewSite | ListRow::Site(_) => {}
         }
         if self.on_drop.is_some() {
-            // Dropped on a site, it joins that site's folder.
-            row.add_controller(drop_target(Rc::downgrade(self), folder));
+            // Dropped on a saved site or folder, it joins that folder; read-only SSH
+            // config rows do not accept drops or dragging.
+            if let Some(folder) = drop_folder {
+                row.add_controller(drop_target(Rc::downgrade(self), folder));
+            }
             if let Some(dragged) = dragged {
                 row.add_controller(drag_source(&line, dragged));
             }
@@ -3472,6 +4132,88 @@ fn site_tooltip(site: &Site) -> Option<String> {
         lines.push(site.description.trim().to_owned());
     }
     (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// Format `path` with a leading `~/` when it lies inside the user's home folder.
+fn shorten_home_path(path: &Path) -> String {
+    if let Some(home) = std::env::home_dir()
+        && let Ok(rest) = path.strip_prefix(&home)
+    {
+        if rest.as_os_str().is_empty() {
+            return String::from("~");
+        }
+        return format!("~/{}", rest.display());
+    }
+    path.display().to_string()
+}
+
+/// Display names (basenames) of key files.
+fn key_file_names(paths: &[PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|path| {
+            path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            )
+        })
+        .collect()
+}
+
+/// Secondary dim address shown beside an `~/.ssh/config` alias in the site list, omitted
+/// when it would only repeat the alias itself.
+fn ssh_config_list_address(host: &SshConfigHost) -> Option<String> {
+    let label = address_label(
+        host.user.as_deref().unwrap_or(""),
+        &host.hostname,
+        host.port,
+        Protocol::Sftp.default_port(),
+    );
+    (label != host.alias).then_some(label)
+}
+
+/// Tooltip of an `~/.ssh/config` entry in the site list: effective target, ProxyJump,
+/// configured keys, unsupported ProxyCommand hint, and source config file.
+fn ssh_config_tooltip(host: &SshConfigHost) -> String {
+    let user = host.effective_user().unwrap_or_default();
+    let mut lines = vec![address_label(
+        &user,
+        &host.hostname,
+        host.port,
+        Protocol::Sftp.default_port(),
+    )];
+    if let Some(jump) = &host.proxy_jump {
+        lines.push(tr!("login-ssh-config-tooltip-jump", jump = jump.clone()));
+    }
+    if !host.identity_files.is_empty() {
+        let keys = key_file_names(&host.identity_files).join(", ");
+        lines.push(tr!("login-ssh-config-tooltip-keys", keys = keys));
+    }
+    if host.proxy_command.is_some() {
+        lines.push(tr!("login-ssh-config-proxy-command-unsupported"));
+    }
+    let source = host
+        .source
+        .as_deref()
+        .map_or_else(|| String::from("~/.ssh/config"), shorten_home_path);
+    lines.push(tr!("login-ssh-config-tooltip-source", source = source));
+    lines.join("\n")
+}
+
+/// How an `~/.ssh/config` entry logs in, for the Site to site details summary.
+fn ssh_config_login_ways(host: &SshConfigHost) -> String {
+    let mut ways: Vec<String> = key_file_names(&host.identity_files)
+        .into_iter()
+        .map(|key| tr!("login-way-key", key = key))
+        .collect();
+    if !host.identities_only {
+        ways.push(tr!("login-way-agent"));
+    }
+    if ways.is_empty() {
+        tr!("login-way-none")
+    } else {
+        ways.join(&tr!("login-way-then"))
+    }
 }
 
 /// A line of the Unfinished list: a tick box, what the transfer does, and below it
@@ -3645,9 +4387,27 @@ mod tests {
         }
     }
 
+    fn sample_ssh_hosts() -> Vec<SshConfigHost> {
+        let config = SshConfig::parse(
+            "\
+Host prod-web
+    HostName 10.0.0.5
+    Port 2222
+    User alice
+    IdentityFile ~/.ssh/id_prod
+    ProxyJump bastion
+
+Host simple.example.com
+    IdentityFile ~/.ssh/id_simple
+    IdentitiesOnly yes
+",
+        );
+        config.list_hosts()
+    }
+
     #[test]
     fn list_rows_put_folders_before_sites_at_each_level() {
-        let rows = list_rows(&book(), true, &HashSet::new());
+        let rows = list_rows(&book(), &[], true, &HashSet::new(), false);
 
         assert_eq!(
             rows,
@@ -3667,7 +4427,7 @@ mod tests {
     fn list_rows_leave_out_what_closed_folders_hold() {
         let closed = HashSet::from([String::from("Work")]);
 
-        let rows = list_rows(&book(), false, &closed);
+        let rows = list_rows(&book(), &[], false, &closed, false);
 
         assert_eq!(
             rows,
@@ -3677,6 +4437,61 @@ mod tests {
                 (ListRow::Site(0), 0),
             ]
         );
+    }
+
+    #[test]
+    fn list_rows_append_collapsible_ssh_config_section() {
+        let hosts = sample_ssh_hosts();
+        let open = list_rows(&SiteBook::default(), &hosts, true, &HashSet::new(), false);
+        assert_eq!(
+            open,
+            [
+                (ListRow::NewSite, 0),
+                (ListRow::SshConfigHeader, 0),
+                (ListRow::SshConfigHost(0), 1),
+                (ListRow::SshConfigHost(1), 1),
+            ]
+        );
+        assert_eq!(ListRow::SshConfigHeader.selection(&hosts), None);
+        assert_eq!(
+            ListRow::SshConfigHost(0).selection(&hosts),
+            Some(Selection::SshConfig(String::from("prod-web")))
+        );
+
+        let collapsed = list_rows(&SiteBook::default(), &hosts, false, &HashSet::new(), true);
+        assert_eq!(collapsed, [(ListRow::SshConfigHeader, 0)]);
+    }
+
+    #[test]
+    fn ssh_config_list_address_omits_exact_alias_duplicate() {
+        let hosts = sample_ssh_hosts();
+        assert_eq!(
+            ssh_config_list_address(&hosts[0]).as_deref(),
+            Some("alice@10.0.0.5:2222")
+        );
+        assert_eq!(ssh_config_list_address(&hosts[1]), None);
+    }
+
+    #[test]
+    fn ssh_config_login_ways_reflects_keys_and_identities_only() {
+        let hosts = sample_ssh_hosts();
+        let with_agent = ssh_config_login_ways(&hosts[0]);
+        assert!(with_agent.contains("id_prod"), "{with_agent}");
+        assert!(with_agent.contains("SSH agent"), "{with_agent}");
+
+        let keys_only = ssh_config_login_ways(&hosts[1]);
+        assert!(keys_only.contains("id_simple"), "{keys_only}");
+        assert!(!keys_only.contains("SSH agent"), "{keys_only}");
+    }
+
+    #[test]
+    fn ssh_config_tooltip_includes_jump_keys_and_source() {
+        let hosts = sample_ssh_hosts();
+        let tip = ssh_config_tooltip(&hosts[0]);
+        assert!(tip.contains("alice@10.0.0.5:2222"), "{tip}");
+        assert!(tip.contains("bastion"), "{tip}");
+        assert!(tip.contains("id_prod"), "{tip}");
+        assert!(tip.contains("~/.ssh/config"), "{tip}");
     }
 
     #[test]

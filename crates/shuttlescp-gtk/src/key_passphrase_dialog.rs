@@ -29,11 +29,14 @@ pub struct KeyPassphrase {
 /// * `parent` - Window the prompt belongs to
 /// * `key_file` - The protected key
 /// * `wrong` - The last passphrase tried did not open the key
+/// * `allow_save` - Whether the user may save the passphrase in the keyring (only for
+///   saved sites; read-only `~/.ssh/config` entries do not persist keyring flags)
 /// * `on_answer` - Receives the answer
 pub fn ask(
     parent: &gtk::Window,
     key_file: &Path,
     wrong: bool,
+    allow_save: bool,
     on_answer: impl Fn(Option<KeyPassphrase>) + 'static,
 ) {
     let dialog = Dialog::new(parent, &tr!("key-passphrase-title"));
@@ -60,7 +63,9 @@ pub fn ask(
     save.set_tooltip_text(Some(&tr!("key-passphrase-save-tooltip")));
     dialog.content.append(&explanation);
     dialog.content.append(&entry);
-    dialog.content.append(&save);
+    if allow_save {
+        dialog.content.append(&save);
+    }
 
     // Set by Unlock, handed over when the window closes, so `on_answer` runs exactly
     // once however the prompt is dismissed.
@@ -82,7 +87,7 @@ pub fn ask(
                 }
                 *answer.borrow_mut() = Some(KeyPassphrase {
                     passphrase: SecretString::from(entry.text().as_str()),
-                    save: save.is_active(),
+                    save: allow_save && save.is_active(),
                 });
                 window.close();
             },

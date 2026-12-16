@@ -568,6 +568,31 @@ login-keyring-error = Llavero: { $error }
 login-password-kept = Contraseña no guardada ({ $error }); se queda en el campo para este inicio de sesión
 login-pair-needs-password = { $name } necesita una contraseña: guárdela en la pestaña Directo, o use claves SSH
 
+login-ssh-config-section = Configuración SSH ({ $count })
+login-ssh-config-section-tooltip = Equipos leídos de ~/.ssh/config
+login-ssh-config-reload-tooltip = Recargar ~/.ssh/config
+login-ssh-config-reloaded =
+    { $count ->
+        [one] Se recargó 1 equipo desde ~/.ssh/config
+       *[other] Se recargaron { $count } equipos desde ~/.ssh/config
+    }
+login-ssh-config-load-failed = No se puede leer ~/.ssh/config: { $error }
+login-ssh-config-readonly = Solo lectura desde { $source }
+login-ssh-config-save-as-site = Guardar como sitio
+login-ssh-config-save-as-site-tooltip = Copiar estos datos en un nuevo sitio guardado que pueda editar
+login-ssh-config-detail-source = Configuración SSH:
+login-ssh-config-detail-jump = ProxyJump:
+login-ssh-config-detail-host-key-alias = HostKeyAlias:
+login-ssh-config-detail-keys = Archivos de clave:
+login-ssh-config-identities-only = { $keys } (IdentitiesOnly)
+login-ssh-config-identities-only-none = IdentitiesOnly (sin archivos de clave indicados)
+login-ssh-config-proxy-command-unsupported = No se admite ProxyCommand; use ProxyJump o conéctese directamente.
+login-ssh-config-protocol = SFTP · Configuración SSH
+login-ssh-config-via = { $address } a través de { $jump }
+login-ssh-config-tooltip-jump = ProxyJump: { $jump }
+login-ssh-config-tooltip-keys = Claves: { $keys }
+login-ssh-config-tooltip-source = Desde { $source }
+
 login-waiting-key = Esperando a que compruebe la clave del servidor
 login-waiting-certificate = Esperando a que compruebe el certificado del servidor
 login-waiting-passphrase = Esperando la frase de contraseña de la clave
