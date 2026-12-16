@@ -504,6 +504,27 @@ login-keyring-error = 密钥环：{ $error }
 login-password-kept = 密码未保存（{ $error }）；它会保留在输入框中供本次登录使用
 login-pair-needs-password = { $name } 需要密码：请在“直连”标签页中保存，或使用 SSH 密钥
 
+login-ssh-config-section = SSH 配置（{ $count }）
+login-ssh-config-section-tooltip = 从 ~/.ssh/config 读取的主机
+login-ssh-config-reload-tooltip = 重新加载 ~/.ssh/config
+login-ssh-config-reloaded = 已从 ~/.ssh/config 重新加载 { $count } 个主机
+login-ssh-config-load-failed = 无法读取 ~/.ssh/config：{ $error }
+login-ssh-config-readonly = 只读，来自 { $source }
+login-ssh-config-save-as-site = 保存为站点
+login-ssh-config-save-as-site-tooltip = 将这些详情复制到新的已保存站点中以便编辑
+login-ssh-config-detail-source = SSH 配置：
+login-ssh-config-detail-jump = 跳板机（ProxyJump）：
+login-ssh-config-detail-host-key-alias = 主机密钥别名（HostKeyAlias）：
+login-ssh-config-detail-keys = 密钥文件：
+login-ssh-config-identities-only = { $keys }（仅使用指定密钥 IdentitiesOnly）
+login-ssh-config-identities-only-none = 仅使用指定密钥 IdentitiesOnly（未列出密钥文件）
+login-ssh-config-proxy-command-unsupported = 不支持 ProxyCommand；请改用 ProxyJump 或直接连接。
+login-ssh-config-protocol = SFTP · SSH 配置
+login-ssh-config-via = { $address }（经由 { $jump }）
+login-ssh-config-tooltip-jump = 跳板机（ProxyJump）：{ $jump }
+login-ssh-config-tooltip-keys = 密钥：{ $keys }
+login-ssh-config-tooltip-source = 来自 { $source }
+
 login-waiting-key = 正在等待你核对服务器的密钥
 login-waiting-certificate = 正在等待你核对服务器的证书
 login-waiting-passphrase = 正在等待密钥的密码短语

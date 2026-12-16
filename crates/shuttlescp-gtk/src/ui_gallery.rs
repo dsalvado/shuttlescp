@@ -69,6 +69,7 @@ pub fn run(
     let ago = |hours: u64| SystemTime::now() - Duration::from_secs(hours * 3600);
     let open_login = Rc::new(open_login);
     let open_login_again = Rc::clone(&open_login);
+    let open_login_ssh_config = Rc::clone(&open_login);
     let open_login_unfinished = Rc::clone(&open_login);
     let steps: Vec<Step> = vec![
         ("main-window", Box::new(|_| {})),
@@ -117,6 +118,13 @@ pub fn run(
                 open_login();
                 // Back to the Direct tab (the dialog keeps the last one shown).
                 show_login_tab(window, "direct");
+            }),
+        ),
+        (
+            "login-ssh-config",
+            Box::new(move |window| {
+                open_login_ssh_config();
+                show_login_ssh_config(window);
             }),
         ),
         (
@@ -227,6 +235,7 @@ pub fn run(
                     window,
                     std::path::Path::new("/home/me/.ssh/id_ed25519"),
                     false,
+                    true,
                     |_| {},
                 );
             }),
@@ -369,7 +378,9 @@ fn show_login_tab(main: &gtk::Window, tab: &'static str) {
             for (list, nth) in site_lists(&page).iter().zip([0, 2]) {
                 let site = (0..)
                     .map_while(|index| list.row_at_index(index))
-                    .filter(|row| !row.has_css_class("folder"))
+                    .filter(|row| {
+                        !row.has_css_class("folder") && !row.has_css_class("ssh-config-header")
+                    })
                     .nth(nth);
                 if let Some(row) = site {
                     row.activate();
@@ -384,6 +395,31 @@ fn show_login_tab(main: &gtk::Window, tab: &'static str) {
             if let Some(check) = first_descendant::<gtk::CheckButton>(row.upcast_ref()) {
                 check.set_active(true);
             }
+        }
+    });
+}
+
+/// Bring the Login dialog's Direct tab forward and select the first `~/.ssh/config` host,
+/// if any are loaded, so its resolved details and actions show.
+fn show_login_ssh_config(main: &gtk::Window) {
+    let main = main.clone();
+    glib::idle_add_local_once(move || {
+        let Some(dialog) = newest_dialog(&main) else {
+            return;
+        };
+        let Some(stack) = find_stack(dialog.upcast_ref()) else {
+            return;
+        };
+        stack.set_visible_child_name("direct");
+        let Some(page) = stack.child_by_name("direct") else {
+            return;
+        };
+        if let Some(list) = site_lists(&page).first()
+            && let Some(row) = (0..)
+                .map_while(|index| list.row_at_index(index))
+                .find(|row| row.has_css_class("ssh-config-host"))
+        {
+            row.activate();
         }
     });
 }

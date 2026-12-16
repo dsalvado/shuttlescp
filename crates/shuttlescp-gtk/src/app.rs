@@ -747,6 +747,7 @@ impl SimpleComponent for App {
                 .transient_for(&root)
                 .launch(LoginInit {
                     sites_path: SiteBook::default_path(),
+                    ssh_config_path: shuttlescp_core::ssh_config::default_path(),
                     show_at_startup: show_login,
                     pending,
                 })

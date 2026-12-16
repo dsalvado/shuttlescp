@@ -684,6 +684,35 @@ login-keyring-error = Keyring: { $error }
 login-password-kept = Password not saved ({ $error }); it stays in the field for this login
 login-pair-needs-password = { $name } needs a password: save it on the Direct tab, or use SSH keys
 
+## Hosts read from ~/.ssh/config in the Login dialog. $count: hosts loaded;
+## $source: config file path; $jump: ProxyJump value; $keys: key file list;
+## $address: resolved host:port; $error: I/O error message.
+
+login-ssh-config-section = SSH Config ({ $count })
+login-ssh-config-section-tooltip = Hosts read from ~/.ssh/config
+login-ssh-config-reload-tooltip = Reload ~/.ssh/config
+login-ssh-config-reloaded =
+    { $count ->
+        [one] Reloaded 1 host from ~/.ssh/config
+       *[other] Reloaded { $count } hosts from ~/.ssh/config
+    }
+login-ssh-config-load-failed = Cannot read ~/.ssh/config: { $error }
+login-ssh-config-readonly = Read-only from { $source }
+login-ssh-config-save-as-site = Save as Site
+login-ssh-config-save-as-site-tooltip = Copy these details into a new saved site you can edit
+login-ssh-config-detail-source = SSH config:
+login-ssh-config-detail-jump = ProxyJump:
+login-ssh-config-detail-host-key-alias = HostKeyAlias:
+login-ssh-config-detail-keys = Identity files:
+login-ssh-config-identities-only = { $keys } (IdentitiesOnly)
+login-ssh-config-identities-only-none = IdentitiesOnly (no key files listed)
+login-ssh-config-proxy-command-unsupported = ProxyCommand is not supported; use ProxyJump or connect directly.
+login-ssh-config-protocol = SFTP · SSH Config
+login-ssh-config-via = { $address } via { $jump }
+login-ssh-config-tooltip-jump = ProxyJump: { $jump }
+login-ssh-config-tooltip-keys = Keys: { $keys }
+login-ssh-config-tooltip-source = From { $source }
+
 ## Checking a server's identity on the first connection. $fingerprint: the key's or
 ## certificate's fingerprint, shown alone on its line; keep the blank lines.
 

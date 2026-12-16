@@ -383,6 +383,29 @@ list.site-list > row.picked {
     background-color: alpha(@theme_selected_bg_color, 0.3);
 }
 
+/* Collapsible "SSH Config" section header in the Login dialog's site lists. */
+list.site-list > row.ssh-config-header {
+    font-weight: bold;
+}
+list.site-list > row.ssh-config-header.after-saved {
+    margin-top: 4px;
+    padding-top: 5px;
+    border-top: 1px solid alpha(currentColor, 0.14);
+}
+list.site-list > row.ssh-config-header button.ssh-config-reload {
+    min-height: 0;
+    min-width: 0;
+    padding: 1px 3px;
+    border-radius: 3px;
+}
+
+/* Read-only SSH config details shown in the Login dialog's Session form. */
+.ssh-config-details {
+    padding: 8px 10px;
+    border-radius: 6px;
+    background-color: alpha(currentColor, 0.04);
+}
+
 /* Compact drop-down menus (the theme default is 32px tall items). */
 popover.menu > contents > stack > box,
 popover.menu > contents > scrolledwindow > viewport > stack > box {
