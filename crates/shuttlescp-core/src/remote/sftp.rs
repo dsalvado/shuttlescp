@@ -7,17 +7,19 @@
 //! two-factor authentication), as long as the server accepts each. A server may want
 //! more than one of them (a key, then a code).
 
+use std::collections::HashSet;
 use std::io::SeekFrom;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use russh::client::{self, AuthResult, KeyboardInteractiveAuthResponse, Prompt};
 use russh::keys::agent::AgentIdentity;
 use russh::keys::agent::client::{AgentClient, AgentStream};
-use russh::keys::known_hosts::learn_known_hosts;
+use russh::keys::known_hosts::{check_known_hosts_path, learn_known_hosts, learn_known_hosts_path};
 use russh::keys::{
     HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate, check_known_hosts,
+    load_public_key,
 };
 use russh::{MethodKind, MethodSet};
 use russh_sftp::client::SftpSession;
@@ -35,10 +37,14 @@ use super::{
 use crate::checksum::{Checksum, first_checksum_in};
 use crate::path::RemotePath;
 use crate::sites::Site;
+use crate::ssh_config::{JumpSpec, SshConfig, is_ssh_config_site_id};
 
 /// Most agent keys offered to one server. Servers stop a login after a few failed
 /// attempts (OpenSSH: 6 by default), and the password must still get its turn.
 const MAX_AGENT_KEYS: usize = 4;
+
+/// Maximum number of `ProxyJump` hops allowed in one connection chain.
+const MAX_PROXY_JUMPS: usize = 8;
 
 /// What the host key check found, recorded by the SSH handler for after the handshake.
 #[derive(Debug)]
@@ -52,8 +58,11 @@ enum HostKeyVerdict {
 struct HostKeyCheck {
     host: String,
     port: u16,
-    /// A key the user has just agreed to trust (it gets recorded in `known_hosts`).
-    approved: Option<HostKey>,
+    /// A single-use key the user has just agreed to trust (consumed and recorded in
+    /// `known_hosts` on the first hop whose key is unknown and matches it).
+    approved: Arc<Mutex<Option<HostKey>>>,
+    /// Override `known_hosts` file path (used by tests; `None` uses `~/.ssh/known_hosts`).
+    known_hosts_path: Option<PathBuf>,
     /// Shared with `connect`, which turns a rejection into a meaningful error.
     verdict: Arc<Mutex<Option<HostKeyVerdict>>>,
 }
@@ -65,6 +74,34 @@ impl HostKeyCheck {
             *slot = Some(verdict);
         }
         Ok(false)
+    }
+
+    fn record_key(&self, key: &HostKey) -> Result<(), russh::keys::Error> {
+        match &self.known_hosts_path {
+            Some(path) => learn_known_hosts_path(&self.host, self.port, key, path),
+            None => learn_known_hosts(&self.host, self.port, key),
+        }
+    }
+
+    fn verify_key(&self, key: &HostKey) -> Result<bool, russh::keys::Error> {
+        match &self.known_hosts_path {
+            Some(path) => check_known_hosts_path(&self.host, self.port, key, path),
+            None => check_known_hosts(&self.host, self.port, key),
+        }
+    }
+
+    /// Consume `self.approved` if it matches `key`, ensuring one user approval trusts at
+    /// most one unknown hop.
+    fn take_if_approved(&self, key: &HostKey) -> bool {
+        let Ok(mut slot) = self.approved.lock() else {
+            return false;
+        };
+        if slot.as_ref() == Some(key) {
+            *slot = None;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -80,16 +117,20 @@ impl client::Handler for HostKeyCheck {
                 "connect-host-certificates"
             )));
         };
-        if self.approved.as_ref() == Some(key) {
-            if let Err(error) = learn_known_hosts(&self.host, self.port, key) {
-                tracing::warn!("could not record the host key in known_hosts: {error}");
-            }
-            tracing::info!("trusted new host key for {}", self.host);
-            return Ok(true);
-        }
-        match check_known_hosts(&self.host, self.port, key) {
+        // Check `known_hosts` first so already-known keys do not append duplicates and a
+        // changed host key is never overwritten by an approved key.
+        match self.verify_key(key) {
             Ok(true) => Ok(true),
-            Ok(false) => self.reject(HostKeyVerdict::Unknown(key.clone())),
+            Ok(false) => {
+                if self.take_if_approved(key) {
+                    if let Err(error) = self.record_key(key) {
+                        tracing::warn!("could not record the host key in known_hosts: {error}");
+                    }
+                    tracing::info!("trusted new host key for {}", self.host);
+                    return Ok(true);
+                }
+                self.reject(HostKeyVerdict::Unknown(key.clone()))
+            }
             Err(russh::keys::Error::KeyChanged { line }) => {
                 self.reject(HostKeyVerdict::Changed(line))
             }
@@ -117,6 +158,9 @@ struct Connection {
     /// Keeps the connection open for as long as a session is in use (and opens other
     /// channels on it, see [`Sftp::server_name`]).
     ssh: client::Handle<HostKeyCheck>,
+    /// Intermediate `ProxyJump` SSH handles kept alive so their `direct-tcpip` channels
+    /// remain open for the lifetime of this connection.
+    _jumps: Vec<client::Handle<HostKeyCheck>>,
     /// The login needed the user's answers (a one-time code): logging in again would
     /// ask them again.
     interactive: bool,
@@ -821,6 +865,195 @@ impl Sftp {
     }
 }
 
+/// A candidate key file to try during SSH authentication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CandidateKey {
+    path: PathBuf,
+    /// `true` for a key file explicitly configured on a saved [`Site`] (outside
+    /// `~/.ssh/config`): missing or unreadable files fail with [`ConnectError::KeyUnreadable`].
+    /// `false` for `IdentityFile` entries from `~/.ssh/config`, where missing files are
+    /// skipped just as OpenSSH `ssh` does.
+    strict: bool,
+}
+
+/// Resolved connection and authentication parameters for a single SSH hop (either an
+/// intermediate `ProxyJump` bastion or the final target server).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HopPlan {
+    /// Original alias or host name for logging and display.
+    alias: String,
+    /// Resolved TCP host name or IP address to dial.
+    hostname: String,
+    /// Effective TCP port.
+    port: u16,
+    /// Effective SSH username.
+    user: String,
+    /// Host name looked up and learned in `known_hosts` (`HostKeyAlias` if set, else `hostname`).
+    known_hosts_host: String,
+    /// Port looked up and learned in `known_hosts` (22 when `HostKeyAlias` is set, else `port`).
+    known_hosts_port: u16,
+    /// Ordered, deduplicated candidate key files.
+    keys: Vec<CandidateKey>,
+    /// Whether `IdentitiesOnly yes` restricts SSH agent keys to those matching `keys`.
+    identities_only: bool,
+    /// Whether the desktop SSH agent may be contacted.
+    use_agent: bool,
+    /// Whether `credentials.password` may be tried on this hop (`true` for the final target,
+    /// `false` for intermediate jump hosts).
+    allow_target_password: bool,
+}
+
+/// Complete resolved connection plan: zero or more jump hops followed by the target hop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ConnectionPlan {
+    jumps: Vec<HopPlan>,
+    target: HopPlan,
+}
+
+/// Resolve `site` against `ssh_config`, including any `ProxyJump` chain.
+fn build_connection_plan(
+    site: &Site,
+    ssh_config: &SshConfig,
+) -> Result<ConnectionPlan, ConnectError> {
+    let explicit_user = (!site.user.trim().is_empty()).then_some(site.user.trim());
+    let explicit_port = (site.port != site.protocol.default_port()).then_some(site.port);
+    let resolved = ssh_config.resolve_with_overrides(&site.host, explicit_user, explicit_port);
+
+    if let Some(cmd) = &resolved.proxy_command {
+        return Err(ConnectError::Network {
+            host: site.host.clone(),
+            reason: format!("ProxyCommand ({cmd}) is not supported; configure ProxyJump instead"),
+        });
+    }
+
+    let mut jumps = Vec::new();
+    if let Some(jump_spec) = &resolved.proxy_jump {
+        let mut active_chain = vec![site.host.clone()];
+        expand_proxy_jumps(
+            jump_spec,
+            ssh_config,
+            site.ssh.use_agent,
+            &mut active_chain,
+            &mut jumps,
+        )?;
+    }
+
+    let mut keys = Vec::new();
+    if let Some(key_file) = &site.ssh.key_file {
+        let strict =
+            !is_ssh_config_site_id(&site.id) && !resolved.identity_files.contains(key_file);
+        keys.push(CandidateKey {
+            path: key_file.clone(),
+            strict,
+        });
+    }
+    for path in &resolved.identity_files {
+        if !keys.iter().any(|candidate| candidate.path == *path) {
+            keys.push(CandidateKey {
+                path: path.clone(),
+                strict: false,
+            });
+        }
+    }
+
+    let (known_hosts_host, known_hosts_port) = resolved.known_hosts_target();
+    let target = HopPlan {
+        alias: site.host.clone(),
+        hostname: resolved.hostname.clone(),
+        port: resolved.port,
+        user: resolved.effective_user().unwrap_or_default(),
+        known_hosts_host: known_hosts_host.to_owned(),
+        known_hosts_port,
+        keys,
+        identities_only: resolved.identities_only,
+        use_agent: site.ssh.use_agent,
+        allow_target_password: true,
+    };
+
+    Ok(ConnectionPlan { jumps, target })
+}
+
+/// Expand a `ProxyJump` chain recursively into ordered [`HopPlan`]s, guarding against
+/// cycles and excessive chain depth.
+fn expand_proxy_jumps(
+    spec: &str,
+    ssh_config: &SshConfig,
+    use_agent: bool,
+    active_chain: &mut Vec<String>,
+    out: &mut Vec<HopPlan>,
+) -> Result<(), ConnectError> {
+    let hops = JumpSpec::parse_chain(spec).map_err(|reason| ConnectError::Network {
+        host: active_chain.last().cloned().unwrap_or_default(),
+        reason,
+    })?;
+
+    for jump in hops {
+        if out.len() >= MAX_PROXY_JUMPS {
+            return Err(ConnectError::Network {
+                host: jump.host,
+                reason: format!("ProxyJump chain exceeds maximum depth ({MAX_PROXY_JUMPS})"),
+            });
+        }
+        if active_chain.iter().any(|existing| existing == &jump.host) {
+            return Err(ConnectError::Network {
+                host: jump.host.clone(),
+                reason: format!(
+                    "ProxyJump cycle detected: {} -> {}",
+                    active_chain.join(" -> "),
+                    jump.host
+                ),
+            });
+        }
+
+        let resolved =
+            ssh_config.resolve_with_overrides(&jump.host, jump.user.as_deref(), jump.port);
+        if let Some(cmd) = &resolved.proxy_command {
+            return Err(ConnectError::Network {
+                host: jump.host,
+                reason: format!(
+                    "ProxyCommand ({cmd}) on jump host is not supported; \
+                     configure ProxyJump instead"
+                ),
+            });
+        }
+
+        active_chain.push(jump.host.clone());
+        if let Some(nested) = &resolved.proxy_jump {
+            expand_proxy_jumps(nested, ssh_config, use_agent, active_chain, out)?;
+        }
+        active_chain.pop();
+
+        if out.len() >= MAX_PROXY_JUMPS {
+            return Err(ConnectError::Network {
+                host: jump.host,
+                reason: format!("ProxyJump chain exceeds maximum depth ({MAX_PROXY_JUMPS})"),
+            });
+        }
+
+        let (known_hosts_host, known_hosts_port) = resolved.known_hosts_target();
+        out.push(HopPlan {
+            alias: jump.host,
+            hostname: resolved.hostname.clone(),
+            port: resolved.port,
+            user: resolved.effective_user().unwrap_or_default(),
+            known_hosts_host: known_hosts_host.to_owned(),
+            known_hosts_port,
+            keys: resolved
+                .identity_files
+                .iter()
+                .map(|path| CandidateKey {
+                    path: path.clone(),
+                    strict: false,
+                })
+                .collect(),
+            identities_only: resolved.identities_only,
+            use_agent,
+            allow_target_password: false,
+        });
+    }
+    Ok(())
+}
+
 /// One connection for [`connect`], or to replace a lost one: the same steps and
 /// arguments, and it returns the connection and the user's home folder.
 async fn open_link(
@@ -828,48 +1061,29 @@ async fn open_link(
     credentials: &Credentials,
     approved_key: Option<HostKey>,
 ) -> Result<(Link, RemotePath), ConnectError> {
-    let verdict = Arc::new(Mutex::new(None));
-    let handler = HostKeyCheck {
-        host: site.host.clone(),
-        port: site.port,
-        approved: approved_key,
-        verdict: Arc::clone(&verdict),
-    };
-    tracing::info!("connecting to {}:{}", site.host, site.port);
-    let config = client::Config {
-        keepalive_interval: Some(KEEPALIVE_INTERVAL),
-        keepalive_max: KEEPALIVES_MISSED,
-        ..client::Config::default()
-    };
-    let connecting = client::connect(Arc::new(config), (site.host.as_str(), site.port), handler);
-    let mut ssh = match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
-        Err(_) => return Err(ConnectError::Timeout(site.host.clone())),
-        Ok(Err(error)) => {
-            let recorded = verdict.lock().ok().and_then(|mut slot| slot.take());
-            return Err(match recorded {
-                Some(HostKeyVerdict::Unknown(key)) => ConnectError::UnknownHostKey {
-                    fingerprint: fingerprint(&key),
-                    key: Box::new(key),
-                },
-                Some(HostKeyVerdict::Changed(line)) => ConnectError::HostKeyChanged {
-                    host: site.host.clone(),
-                    line,
-                },
-                Some(HostKeyVerdict::Failed(reason)) => ConnectError::Network {
-                    host: site.host.clone(),
-                    reason,
-                },
-                None => ConnectError::Network {
-                    host: site.host.clone(),
-                    reason: error.to_string(),
-                },
-            });
-        }
-        Ok(Ok(ssh)) => ssh,
-    };
+    let ssh_config = SshConfig::load_default().unwrap_or_else(|error| {
+        tracing::warn!("could not read ~/.ssh/config: {error}");
+        SshConfig::default()
+    });
+    open_link_with_config(site, credentials, approved_key, &ssh_config, None).await
+}
 
-    let interactive = authenticate(&mut ssh, site, credentials).await?;
-    let connection = Arc::new(Connection { ssh, interactive });
+/// Like [`open_link`], using an explicit [`SshConfig`] and optional `known_hosts` path.
+async fn open_link_with_config(
+    site: &Site,
+    credentials: &Credentials,
+    approved_key: Option<HostKey>,
+    ssh_config: &SshConfig,
+    known_hosts_path: Option<&Path>,
+) -> Result<(Link, RemotePath), ConnectError> {
+    let connection = connect_ssh_with_config(
+        site,
+        credentials,
+        approved_key,
+        ssh_config,
+        known_hosts_path,
+    )
+    .await?;
     let (session, home) = start_sftp(&connection, site).await?;
     Ok((
         Link {
@@ -878,6 +1092,133 @@ async fn open_link(
         },
         home,
     ))
+}
+
+/// Dial and authenticate the full SSH connection (including any `ProxyJump` hops),
+/// without starting the SFTP subsystem yet.
+async fn connect_ssh_with_config(
+    site: &Site,
+    credentials: &Credentials,
+    approved_key: Option<HostKey>,
+    ssh_config: &SshConfig,
+    known_hosts_path: Option<&Path>,
+) -> Result<Arc<Connection>, ConnectError> {
+    let plan = build_connection_plan(site, ssh_config)?;
+    let approved = Arc::new(Mutex::new(approved_key));
+    let mut jump_handles: Vec<client::Handle<HostKeyCheck>> = Vec::new();
+    let mut interactive = false;
+
+    for hop in &plan.jumps {
+        let mut jump_ssh = connect_hop(
+            hop,
+            jump_handles.last(),
+            Arc::clone(&approved),
+            known_hosts_path,
+        )
+        .await?;
+        interactive |= authenticate_hop(&mut jump_ssh, hop, credentials).await?;
+        jump_handles.push(jump_ssh);
+    }
+
+    let mut ssh = connect_hop(
+        &plan.target,
+        jump_handles.last(),
+        approved,
+        known_hosts_path,
+    )
+    .await?;
+    interactive |= authenticate_hop(&mut ssh, &plan.target, credentials).await?;
+
+    Ok(Arc::new(Connection {
+        ssh,
+        _jumps: jump_handles,
+        interactive,
+    }))
+}
+
+/// Dial a single SSH hop directly over TCP or tunneled through `via` via `direct-tcpip`,
+/// verifying its host key against `known_hosts`.
+async fn connect_hop(
+    hop: &HopPlan,
+    via: Option<&client::Handle<HostKeyCheck>>,
+    approved: Arc<Mutex<Option<HostKey>>>,
+    known_hosts_path: Option<&Path>,
+) -> Result<client::Handle<HostKeyCheck>, ConnectError> {
+    let verdict = Arc::new(Mutex::new(None));
+    let handler = HostKeyCheck {
+        host: hop.known_hosts_host.clone(),
+        port: hop.known_hosts_port,
+        approved,
+        known_hosts_path: known_hosts_path.map(Path::to_path_buf),
+        verdict: Arc::clone(&verdict),
+    };
+    let config = Arc::new(client::Config {
+        keepalive_interval: Some(KEEPALIVE_INTERVAL),
+        keepalive_max: KEEPALIVES_MISSED,
+        ..client::Config::default()
+    });
+
+    let handshake = async {
+        match via {
+            None => {
+                if hop.hostname == hop.alias {
+                    tracing::info!("connecting to {}:{}", hop.hostname, hop.port);
+                } else {
+                    tracing::info!(
+                        "connecting to {} ({}:{})",
+                        hop.alias,
+                        hop.hostname,
+                        hop.port
+                    );
+                }
+                client::connect(config, (hop.hostname.as_str(), hop.port), handler).await
+            }
+            Some(parent) => {
+                tracing::info!(
+                    "tunneling to {} ({}:{}) via jump host",
+                    hop.alias,
+                    hop.hostname,
+                    hop.port
+                );
+                let channel = parent
+                    .channel_open_direct_tcpip(
+                        hop.hostname.as_str(),
+                        u32::from(hop.port),
+                        "127.0.0.1",
+                        0,
+                    )
+                    .await?;
+                client::connect_stream(config, channel.into_stream(), handler).await
+            }
+        }
+    };
+
+    match tokio::time::timeout(CONNECT_TIMEOUT, handshake).await {
+        Err(_) => Err(ConnectError::Timeout(hop.alias.clone())),
+        Ok(Err(error)) => {
+            let recorded = verdict.lock().ok().and_then(|mut slot| slot.take());
+            Err(match recorded {
+                Some(HostKeyVerdict::Unknown(key)) => ConnectError::UnknownHostKey {
+                    host: hop.known_hosts_host.clone(),
+                    fingerprint: fingerprint(&key),
+                    key: Box::new(key),
+                },
+                Some(HostKeyVerdict::Changed(line)) => ConnectError::HostKeyChanged {
+                    host: hop.known_hosts_host.clone(),
+                    line,
+                },
+                Some(HostKeyVerdict::Failed(reason)) => ConnectError::Network {
+                    host: hop.alias.clone(),
+                    reason,
+                },
+                None => ConnectError::Network {
+                    host: hop.alias.clone(),
+                    reason: error.to_string(),
+                },
+            })
+        }
+        Ok(Ok(ssh)) => Ok(ssh),
+    }
 }
 
 /// Start an SFTP session on a new channel of `connection`: the session and the user's
@@ -960,31 +1301,335 @@ impl Allowed {
     }
 }
 
-/// Log in, as OpenSSH's `ssh` does: with the site's key file, the SSH agent's keys, the
-/// password, then the server's questions ("keyboard-interactive"), each only while the
-/// server still accepts that method. A server may want more than one: after a key it
-/// may ask for a one-time code ("partial success"); the login is done when it says so.
-///
-/// # Returns
-///
-/// Whether the user answered questions (a one-time code): logging in again would ask
-/// again
-///
-/// # Errors
-///
-/// Returns [`ConnectError::KeyPassphraseRequired`] or [`ConnectError::KeyUnreadable`]
-/// when the key file cannot be used, [`ConnectError::Cancelled`] when the user cancels
-/// the questions, [`ConnectError::AuthenticationFailed`] when the password or the
-/// answers are refused, [`ConnectError::KeysRejected`] when only keys were tried and
-/// all refused, and [`ConnectError::PasswordRequired`] when there was nothing to try
+/// Lazily connected desktop SSH agent session for one hop's login.
+struct AgentSession {
+    attempted: bool,
+    client: Option<Agent>,
+    identities: Vec<HostKey>,
+}
+
+impl AgentSession {
+    fn new() -> Self {
+        Self {
+            attempted: false,
+            client: None,
+            identities: Vec::new(),
+        }
+    }
+
+    async fn ensure_connected(&mut self) {
+        if self.attempted {
+            return;
+        }
+        self.attempted = true;
+        match connect_agent().await {
+            Ok(mut agent) => {
+                let identities = agent.request_identities().await.unwrap_or_else(|error| {
+                    tracing::warn!("cannot list the SSH agent's keys: {error}");
+                    Vec::new()
+                });
+                self.identities = identities
+                    .into_iter()
+                    .filter_map(|identity| match identity {
+                        AgentIdentity::PublicKey { key, .. } => Some(key),
+                        AgentIdentity::Certificate { .. } => None,
+                    })
+                    .collect();
+                self.client = Some(agent);
+            }
+            Err(error) => tracing::debug!("no SSH agent to use: {error}"),
+        }
+    }
+
+    fn find_matching(&self, target: &HostKey) -> Option<HostKey> {
+        self.identities
+            .iter()
+            .find(|candidate| candidate.key_data() == target.key_data())
+            .cloned()
+    }
+}
+
+/// Mutable state carried across key and agent authentication attempts for one hop.
+struct AuthState {
+    rsa_hash: Option<HashAlg>,
+    allowed: Allowed,
+    agent: AgentSession,
+    tried_pubkeys: HashSet<String>,
+    keys_tried: usize,
+    accepted_some: bool,
+}
+
+impl AuthState {
+    fn new(rsa_hash: Option<HashAlg>) -> Self {
+        Self {
+            rsa_hash,
+            allowed: Allowed(None),
+            agent: AgentSession::new(),
+            tried_pubkeys: HashSet::new(),
+            keys_tried: 0,
+            accepted_some: false,
+        }
+    }
+
+    /// Record a [`Step`], returning `true` when authentication is complete.
+    fn finish_step(&mut self, step: Step) -> bool {
+        match step {
+            Step::Done => true,
+            Step::More => {
+                self.accepted_some = true;
+                false
+            }
+            Step::Refused => false,
+        }
+    }
+
+    /// Authenticate with a specific public key held by the connected SSH agent.
+    async fn try_agent_key<H: client::Handler>(
+        &mut self,
+        ssh: &mut client::Handle<H>,
+        hop: &HopPlan,
+        key: HostKey,
+    ) -> Result<Option<Step>, ConnectError> {
+        let fp = fingerprint(&key);
+        if !self.tried_pubkeys.insert(fp.clone()) {
+            return Ok(None);
+        }
+        let Some(client) = self.agent.client.as_mut() else {
+            return Ok(None);
+        };
+        self.keys_tried += 1;
+        let auth = ssh
+            .authenticate_publickey_with(hop.user.as_str(), key, self.rsa_hash, client)
+            .await
+            .map_err(|error| ConnectError::Network {
+                host: hop.alias.clone(),
+                reason: error.to_string(),
+            })?;
+        Ok(Some(
+            self.allowed
+                .after(auth, &format!("the SSH agent's key {fp}")),
+        ))
+    }
+
+    /// Look up `pub_path` in the SSH agent and, if present, authenticate with it.
+    /// Returns `Ok(Some(step))` when an agent attempt was made, `Ok(None)` when not tried.
+    async fn try_matching_agent_for_pub<H: client::Handler>(
+        &mut self,
+        ssh: &mut client::Handle<H>,
+        hop: &HopPlan,
+        pub_path: &Path,
+    ) -> Result<Option<Step>, ConnectError> {
+        if !hop.use_agent {
+            return Ok(None);
+        }
+        let Ok(pubkey) = load_public_key(pub_path) else {
+            return Ok(None);
+        };
+        self.agent.ensure_connected().await;
+        let Some(agent_key) = self.agent.find_matching(&pubkey) else {
+            return Ok(None);
+        };
+        self.try_agent_key(ssh, hop, agent_key).await
+    }
+
+    /// Try one configured candidate key file (private key or `.pub` file).
+    async fn try_candidate_key<H: client::Handler>(
+        &mut self,
+        ssh: &mut client::Handle<H>,
+        hop: &HopPlan,
+        candidate: &CandidateKey,
+        credentials: &Credentials,
+    ) -> Result<Option<Step>, ConnectError> {
+        if is_pub_key_path(&candidate.path) {
+            return self
+                .try_pub_candidate(ssh, hop, candidate, credentials)
+                .await;
+        }
+        self.try_private_key_file(ssh, hop, &candidate.path, candidate.strict, credentials)
+            .await
+    }
+
+    /// Handle an `IdentityFile` pointing to a `.pub` file: match in ssh-agent first,
+    /// otherwise fall back to the sibling private key file if present.
+    async fn try_pub_candidate<H: client::Handler>(
+        &mut self,
+        ssh: &mut client::Handle<H>,
+        hop: &HopPlan,
+        candidate: &CandidateKey,
+        credentials: &Credentials,
+    ) -> Result<Option<Step>, ConnectError> {
+        match load_public_key(&candidate.path) {
+            Ok(pubkey) => {
+                if hop.use_agent {
+                    self.agent.ensure_connected().await;
+                    if let Some(agent_key) = self.agent.find_matching(&pubkey) {
+                        return self.try_agent_key(ssh, hop, agent_key).await;
+                    }
+                }
+                let private_sibling = candidate.path.with_extension("");
+                if private_sibling.is_file() {
+                    return self
+                        .try_private_key_file(
+                            ssh,
+                            hop,
+                            &private_sibling,
+                            candidate.strict,
+                            credentials,
+                        )
+                        .await;
+                }
+                if candidate.strict {
+                    return Err(ConnectError::KeyUnreadable {
+                        path: candidate.path.clone(),
+                        reason: String::from(
+                            "public key is not in the SSH agent and no matching private key \
+                             file was found",
+                        ),
+                    });
+                }
+                tracing::debug!(
+                    "skipping SSH config public key {} (not in agent and no private sibling)",
+                    candidate.path.display()
+                );
+                Ok(None)
+            }
+            Err(error) => {
+                if candidate.strict {
+                    Err(ConnectError::KeyUnreadable {
+                        path: candidate.path.clone(),
+                        reason: error.to_string(),
+                    })
+                } else {
+                    tracing::debug!(
+                        "skipping unreadable SSH config public key {}: {error}",
+                        candidate.path.display()
+                    );
+                    Ok(None)
+                }
+            }
+        }
+    }
+
+    /// Load and authenticate with a private key file (checking ssh-agent via `<path>.pub`
+    /// before failing on a missing config key or prompting for a passphrase).
+    async fn try_private_key_file<H: client::Handler>(
+        &mut self,
+        ssh: &mut client::Handle<H>,
+        hop: &HopPlan,
+        path: &Path,
+        strict: bool,
+        credentials: &Credentials,
+    ) -> Result<Option<Step>, ConnectError> {
+        if let Err(io_err) = std::fs::metadata(path)
+            && io_err.kind() == std::io::ErrorKind::NotFound
+        {
+            if let Some(step) = self
+                .try_matching_agent_for_pub(ssh, hop, &pub_sibling_path(path))
+                .await?
+            {
+                return Ok(Some(step));
+            }
+            if strict {
+                return Err(ConnectError::KeyUnreadable {
+                    path: path.to_path_buf(),
+                    reason: io_err.to_string(),
+                });
+            }
+            tracing::debug!(
+                "skipping missing SSH config IdentityFile {}",
+                path.display()
+            );
+            return Ok(None);
+        }
+
+        match load_key(path, credentials.key_passphrase.as_ref()) {
+            Ok(key) => {
+                let fp = fingerprint(key.public_key());
+                if !self.tried_pubkeys.insert(fp) {
+                    return Ok(None);
+                }
+                self.keys_tried += 1;
+                let auth = ssh
+                    .authenticate_publickey(
+                        hop.user.as_str(),
+                        PrivateKeyWithHashAlg::new(Arc::new(key), self.rsa_hash),
+                    )
+                    .await
+                    .map_err(|error| ConnectError::Network {
+                        host: hop.alias.clone(),
+                        reason: error.to_string(),
+                    })?;
+                Ok(Some(
+                    self.allowed
+                        .after(auth, &format!("the key file {}", path.display())),
+                ))
+            }
+            Err(ConnectError::KeyPassphraseRequired { path, wrong }) => {
+                if !wrong
+                    && let Some(step) = self
+                        .try_matching_agent_for_pub(ssh, hop, &pub_sibling_path(&path))
+                        .await?
+                {
+                    return Ok(Some(step));
+                }
+                Err(ConnectError::KeyPassphraseRequired { path, wrong })
+            }
+            Err(ConnectError::KeyUnreadable { path, reason }) => {
+                if strict {
+                    Err(ConnectError::KeyUnreadable { path, reason })
+                } else {
+                    tracing::warn!(
+                        "skipping unreadable SSH config IdentityFile {}: {reason}",
+                        path.display()
+                    );
+                    Ok(None)
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// Whether `path` has a `.pub` extension (OpenSSH public key file).
+fn is_pub_key_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pub"))
+}
+
+/// `<path>.pub` without replacing an existing extension (`my.key` -> `my.key.pub`).
+fn pub_sibling_path(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".pub");
+    PathBuf::from(os)
+}
+
+/// Log in to `site` directly on `ssh` (without consulting `~/.ssh/config`).
+#[cfg(test)]
 async fn authenticate<H: client::Handler>(
     ssh: &mut client::Handle<H>,
     site: &Site,
     credentials: &Credentials,
 ) -> Result<bool, ConnectError> {
-    let user = site.user.as_str();
+    let plan = build_connection_plan(site, &SshConfig::default())?;
+    authenticate_hop(ssh, &plan.target, credentials).await
+}
+
+/// Log in to one [`HopPlan`], as OpenSSH's `ssh` does: with configured key files
+/// (`site.ssh.key_file` and `~/.ssh/config` `IdentityFile`s), the SSH agent's keys (honoring
+/// `IdentitiesOnly`), the password (for the final target only), then keyboard-interactive
+/// challenges, each only while the server still accepts that method.
+///
+/// # Returns
+///
+/// Whether the user answered interactive questions (a one-time code): logging in again
+/// would ask again
+async fn authenticate_hop<H: client::Handler>(
+    ssh: &mut client::Handle<H>,
+    hop: &HopPlan,
+    credentials: &Credentials,
+) -> Result<bool, ConnectError> {
     let failed = |reason: String| ConnectError::Network {
-        host: site.host.clone(),
+        host: hop.alias.clone(),
         reason,
     };
     // RSA keys sign with the best hash the server supports (rsa-sha2-512 or -256).
@@ -993,97 +1638,91 @@ async fn authenticate<H: client::Handler>(
         .await
         .map_err(|error| failed(error.to_string()))?
         .flatten();
-    let mut allowed = Allowed(None);
-    let mut keys_tried = 0;
-    // A step was accepted, but the server wants more.
-    let mut accepted_some = false;
+    let mut state = AuthState::new(rsa_hash);
 
-    // 1. The site's key file.
-    if let Some(path) = &site.ssh.key_file {
-        let key = load_key(path, credentials.key_passphrase.as_ref())?;
-        keys_tried += 1;
-        let auth = ssh
-            .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), rsa_hash))
-            .await
-            .map_err(|error| failed(error.to_string()))?;
-        match allowed.after(auth, &format!("the key file {}", path.display())) {
-            Step::Done => return Ok(false),
-            Step::More => accepted_some = true,
-            Step::Refused => {}
+    // 1. Configured key files (explicit site key first, then ~/.ssh/config IdentityFile list).
+    for candidate in &hop.keys {
+        if !state.allowed.accepts(MethodKind::PublicKey) {
+            break;
+        }
+        if let Some(step) = state
+            .try_candidate_key(ssh, hop, candidate, credentials)
+            .await?
+            && state.finish_step(step)
+        {
+            return Ok(false);
         }
     }
 
-    // 2. The SSH agent's keys (GNOME Keyring, ssh-agent, ...). No agent is fine.
-    if site.ssh.use_agent && allowed.accepts(MethodKind::PublicKey) {
-        match connect_agent().await {
-            Ok(mut agent) => {
-                let identities = agent.request_identities().await.unwrap_or_else(|error| {
-                    tracing::warn!("cannot list the SSH agent's keys: {error}");
-                    Vec::new()
-                });
-                let public_keys = identities
-                    .into_iter()
-                    .filter_map(|identity| match identity {
-                        AgentIdentity::PublicKey { key, .. } => Some(key),
-                        AgentIdentity::Certificate { .. } => None,
-                    });
-                for key in public_keys.take(MAX_AGENT_KEYS) {
-                    // Once one is accepted, the server may want something else.
-                    if !allowed.accepts(MethodKind::PublicKey) {
-                        break;
-                    }
-                    keys_tried += 1;
-                    let fingerprint = key.fingerprint(HashAlg::Sha256);
-                    let auth = ssh
-                        .authenticate_publickey_with(user, key, rsa_hash, &mut agent)
-                        .await
-                        .map_err(|error| failed(error.to_string()))?;
-                    match allowed.after(auth, &format!("the SSH agent's key {fingerprint}")) {
-                        Step::Done => return Ok(false),
-                        Step::More => accepted_some = true,
-                        Step::Refused => {}
-                    }
+    // 2. Remaining SSH agent keys (skipped when `IdentitiesOnly yes` is active).
+    if hop.use_agent && !hop.identities_only && state.allowed.accepts(MethodKind::PublicKey) {
+        state.agent.ensure_connected().await;
+        let agent_keys = state.agent.identities.clone();
+        let mut agent_offered = 0;
+        for key in agent_keys {
+            if agent_offered >= MAX_AGENT_KEYS || !state.allowed.accepts(MethodKind::PublicKey) {
+                break;
+            }
+            if let Some(step) = state.try_agent_key(ssh, hop, key).await? {
+                agent_offered += 1;
+                if state.finish_step(step) {
+                    return Ok(false);
                 }
             }
-            Err(error) => tracing::debug!("no SSH agent to use: {error}"),
         }
     }
 
-    // 3. The password, where the server takes it as such.
+    // 3. The password, where the server takes it as such (final target only).
     let mut password_refused = false;
     let mut secrets_tried = false;
-    if let Some(password) = &credentials.password
-        && allowed.accepts(MethodKind::Password)
+    if hop.allow_target_password
+        && let Some(password) = &credentials.password
+        && state.allowed.accepts(MethodKind::Password)
     {
         secrets_tried = true;
         let auth = ssh
-            .authenticate_password(user, password.expose_secret())
+            .authenticate_password(hop.user.as_str(), password.expose_secret())
             .await
             .map_err(|error| failed(error.to_string()))?;
-        match allowed.after(auth, "the password") {
+        match state.allowed.after(auth, "the password") {
             Step::Done => return Ok(false),
-            Step::More => accepted_some = true,
+            Step::More => state.accepted_some = true,
             Step::Refused => password_refused = true,
         }
     }
 
     // 4. The server's questions: a one-time code, or the password asked its own way.
-    // The password answers a question asking for it, unless it was just refused.
-    let password = credentials.password.as_ref().filter(|_| !password_refused);
-    if allowed.accepts(MethodKind::KeyboardInteractive)
+    // The password answers a question asking for it (final target only), unless just refused.
+    let password = hop
+        .allow_target_password
+        .then(|| credentials.password.as_ref().filter(|_| !password_refused))
+        .flatten();
+    if state.allowed.accepts(MethodKind::KeyboardInteractive)
         && (credentials.prompter.is_some() || password.is_some())
     {
         secrets_tried = true;
         let (step, asked) =
-            keyboard_interactive(ssh, site, credentials, password, &mut allowed).await?;
+            keyboard_interactive(ssh, hop, credentials, password, &mut state.allowed).await?;
         if step == Step::Done {
             return Ok(asked);
         }
     }
 
-    Err(if secrets_tried || accepted_some {
+    if !hop.allow_target_password {
+        let reason = if state.keys_tried > 0 || secrets_tried || state.accepted_some {
+            String::from("jump host rejected SSH authentication")
+        } else {
+            String::from("jump host requires SSH key or agent authentication")
+        };
+        return Err(ConnectError::Network {
+            host: hop.alias.clone(),
+            reason,
+        });
+    }
+
+    Err(if secrets_tried || state.accepted_some {
         ConnectError::AuthenticationFailed
-    } else if keys_tried > 0 {
+    } else if state.keys_tried > 0 {
         ConnectError::KeysRejected
     } else {
         ConnectError::PasswordRequired
@@ -1103,19 +1742,19 @@ async fn authenticate<H: client::Handler>(
 /// How the step ended, and whether the user answered questions
 async fn keyboard_interactive<H: client::Handler>(
     ssh: &mut client::Handle<H>,
-    site: &Site,
+    hop: &HopPlan,
     credentials: &Credentials,
     mut password: Option<&SecretString>,
     allowed: &mut Allowed,
 ) -> Result<(Step, bool), ConnectError> {
     let failed = |error: russh::Error| ConnectError::Network {
-        host: site.host.clone(),
+        host: hop.alias.clone(),
         reason: error.to_string(),
     };
     let what = "the answers to the server's questions";
     let mut asked = false;
     let mut reply = ssh
-        .authenticate_keyboard_interactive_start(site.user.as_str(), None)
+        .authenticate_keyboard_interactive_start(hop.user.as_str(), None)
         .await
         .map_err(failed)?;
     loop {
@@ -1137,7 +1776,7 @@ async fn keyboard_interactive<H: client::Handler>(
                 prompts,
             } => {
                 let questions = Challenge {
-                    server: format!("{}@{}", site.user, site.host),
+                    server: format!("{}@{}", hop.user, hop.alias),
                     name,
                     instructions,
                     prompts: prompts
@@ -1794,5 +2433,836 @@ mod tests {
 
         assert!(result.is_err(), "{result:?}");
         assert!(asked.lock().expect("asked").len() <= 1);
+    }
+
+    fn manual_site(host: &str, port: u16, user: &str, key_file: Option<PathBuf>) -> Site {
+        Site {
+            id: String::from("manual-site-id"),
+            protocol: Protocol::Sftp,
+            host: host.to_owned(),
+            port,
+            user: user.to_owned(),
+            password_saved: false,
+            ftp: FtpOptions::default(),
+            ssh: SshAuth {
+                key_file,
+                use_agent: false,
+                passphrase_saved: false,
+            },
+            files_at_once: crate::sites::DEFAULT_FILES_AT_ONCE,
+            parts_per_file: crate::sites::DEFAULT_PARTS_PER_FILE,
+            alias: String::new(),
+            description: String::new(),
+            folder: String::new(),
+            verify: crate::sites::SiteVerify::default(),
+        }
+    }
+
+    #[test]
+    fn plan_resolves_manual_alias_overrides_keys_and_host_key_alias() {
+        let cfg = SshConfig::parse_with_home(
+            r#"
+            Host prod-web
+                HostName 10.20.30.40
+                Port 2222
+                User alice
+                IdentityFile ~/.ssh/%r_%p_primary
+                IdentityFile ~/.ssh/secondary
+                IdentitiesOnly yes
+                HostKeyAlias prod-web-kh
+            "#,
+            Some(Path::new("/home/dev")),
+        );
+
+        // Manually entering just the alias (default port 22, empty user, no key file).
+        let manual = manual_site("prod-web", 22, "", None);
+        let plan = build_connection_plan(&manual, &cfg).expect("plan");
+        assert!(plan.jumps.is_empty());
+        assert_eq!(plan.target.hostname, "10.20.30.40");
+        assert_eq!(plan.target.port, 2222);
+        assert_eq!(plan.target.user, "alice");
+        assert_eq!(plan.target.known_hosts_host, "prod-web-kh");
+        assert_eq!(plan.target.known_hosts_port, 22);
+        assert!(plan.target.identities_only);
+        assert_eq!(
+            plan.target.keys,
+            vec![
+                CandidateKey {
+                    path: PathBuf::from("/home/dev/.ssh/alice_2222_primary"),
+                    strict: false,
+                },
+                CandidateKey {
+                    path: PathBuf::from("/home/dev/.ssh/secondary"),
+                    strict: false,
+                },
+            ]
+        );
+
+        // Explicit user/port/key_file overrides on a saved site take precedence.
+        let custom = manual_site(
+            "prod-web",
+            2200,
+            "bob",
+            Some(PathBuf::from("/custom/user.key")),
+        );
+        let plan = build_connection_plan(&custom, &cfg).expect("plan");
+        assert_eq!(plan.target.port, 2200);
+        assert_eq!(plan.target.user, "bob");
+        assert_eq!(plan.target.keys[0].path, PathBuf::from("/custom/user.key"));
+        assert!(plan.target.keys[0].strict);
+        assert_eq!(
+            plan.target.keys[1].path,
+            PathBuf::from("/home/dev/.ssh/bob_2200_primary")
+        );
+        assert!(!plan.target.keys[1].strict);
+
+        // SshConfigHost::to_site() deduplicates the first IdentityFile and marks it non-strict.
+        let from_cfg = cfg.find_host("prod-web").expect("host").to_site();
+        let plan = build_connection_plan(&from_cfg, &cfg).expect("plan");
+        assert_eq!(plan.target.keys.len(), 2);
+        assert!(plan.target.keys.iter().all(|k| !k.strict));
+    }
+
+    #[test]
+    fn plan_rejects_proxy_command_and_expands_nested_proxy_jump_with_cycle_check() {
+        let cfg = SshConfig::parse(
+            r#"
+            Host cmd-host
+                HostName 10.0.0.1
+                ProxyCommand nc -X connect %h %p
+
+            Host jump0
+                HostName 198.51.100.1
+                User j0
+
+            Host jump1
+                HostName 198.51.100.2
+                User j1
+                Port 2201
+                ProxyJump jump0
+
+            Host jump2
+                HostName 198.51.100.3
+                User j2
+
+            Host deep-target
+                HostName 10.10.10.10
+                Port 2222
+                User app
+                ProxyJump jump1,override@jump2:2202
+
+            Host cycle-a
+                ProxyJump cycle-b
+
+            Host cycle-b
+                ProxyJump cycle-a
+            "#,
+        );
+
+        // ProxyCommand gives a clear descriptive Network error.
+        let cmd_err = build_connection_plan(&manual_site("cmd-host", 22, "", None), &cfg)
+            .expect_err("ProxyCommand unsupported");
+        assert!(
+            matches!(
+                &cmd_err,
+                ConnectError::Network { reason, .. }
+                    if reason.contains("ProxyCommand") && reason.contains("ProxyJump")
+            ),
+            "{cmd_err:?}"
+        );
+
+        // Nested + chained ProxyJump resolves in dial order: jump0 -> jump1 -> jump2 -> target.
+        let plan =
+            build_connection_plan(&manual_site("deep-target", 22, "", None), &cfg).expect("plan");
+        let hop_summary: Vec<(&str, &str, u16, &str, bool)> = plan
+            .jumps
+            .iter()
+            .map(|h| {
+                (
+                    h.alias.as_str(),
+                    h.hostname.as_str(),
+                    h.port,
+                    h.user.as_str(),
+                    h.allow_target_password,
+                )
+            })
+            .collect();
+        assert_eq!(
+            hop_summary,
+            vec![
+                ("jump0", "198.51.100.1", 22, "j0", false),
+                ("jump1", "198.51.100.2", 2201, "j1", false),
+                ("jump2", "198.51.100.3", 2202, "override", false),
+            ]
+        );
+        assert_eq!(plan.target.hostname, "10.10.10.10");
+        assert_eq!(plan.target.port, 2222);
+        assert!(plan.target.allow_target_password);
+
+        // ProxyJump cycles are detected and rejected cleanly.
+        let cycle_err = build_connection_plan(&manual_site("cycle-a", 22, "", None), &cfg)
+            .expect_err("cycle rejected");
+        assert!(
+            matches!(&cycle_err, ConnectError::Network { reason, .. } if reason.contains("cycle")),
+            "{cycle_err:?}"
+        );
+    }
+
+    #[test]
+    fn plan_rejects_excessive_proxy_jump_depth() {
+        let cfg = SshConfig::parse(
+            r#"
+            Host deep
+                HostName 10.0.0.99
+                ProxyJump j1,j2,j3,j4,j5,j6,j7,j8,j9
+            "#,
+        );
+        let err = build_connection_plan(&manual_site("deep", 22, "", None), &cfg)
+            .expect_err("depth limit");
+        assert!(
+            matches!(
+                &err,
+                ConnectError::Network { reason, .. } if reason.contains("maximum depth")
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// Lightweight in-process SSH server for testing SSH config resolution, host-key
+    /// verification, multi-IdentityFile auth, and `ProxyJump` (`direct-tcpip`) tunneling.
+    #[derive(Clone)]
+    struct TestSshServer {
+        expected_user: String,
+        expected_key: HostKey,
+        allow_direct_tcpip: bool,
+        seen_users: Arc<Mutex<Vec<String>>>,
+        forwarded: Arc<Mutex<Vec<(String, u32)>>>,
+    }
+
+    impl russh::server::Handler for TestSshServer {
+        type Error = russh::Error;
+
+        async fn auth_publickey(
+            &mut self,
+            user: &str,
+            key: russh::server::VerifiedPublicKey<'_>,
+        ) -> Result<russh::server::Auth, Self::Error> {
+            self.seen_users
+                .lock()
+                .expect("seen_users")
+                .push(user.to_owned());
+            if user == self.expected_user
+                && key.public_key.key_data() == self.expected_key.key_data()
+            {
+                Ok(russh::server::Auth::Accept)
+            } else {
+                Ok(russh::server::Auth::reject())
+            }
+        }
+
+        async fn channel_open_direct_tcpip(
+            &mut self,
+            channel: russh::Channel<russh::server::Msg>,
+            host_to_connect: &str,
+            port_to_connect: u32,
+            _originator_address: &str,
+            _originator_port: u32,
+            reply: russh::server::ChannelOpenHandle,
+            _session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            if !self.allow_direct_tcpip {
+                reply
+                    .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+                    .await;
+                return Ok(());
+            }
+            self.forwarded
+                .lock()
+                .expect("forwarded")
+                .push((host_to_connect.to_owned(), port_to_connect));
+            let port = u16::try_from(port_to_connect).unwrap_or(0);
+            let Ok(mut upstream) = tokio::net::TcpStream::connect((host_to_connect, port)).await
+            else {
+                reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
+                return Ok(());
+            };
+            reply.accept().await;
+            let mut chan_stream = channel.into_stream();
+            tokio::spawn(async move {
+                let _ = tokio::io::copy_bidirectional(&mut chan_stream, &mut upstream).await;
+            });
+            Ok(())
+        }
+    }
+
+    /// Spawn a [`TestSshServer`] listening on `127.0.0.1:0` and return its port and abort handle.
+    async fn spawn_test_ssh_server(
+        host_key: PrivateKey,
+        handler: TestSshServer,
+    ) -> (u16, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind test ssh server");
+        let port = listener.local_addr().expect("local addr").port();
+        let config = Arc::new(russh::server::Config {
+            keys: vec![host_key],
+            methods: MethodSet::from(&[MethodKind::PublicKey][..]),
+            auth_rejection_time: Duration::ZERO,
+            auth_rejection_time_initial: Some(Duration::ZERO),
+            ..Default::default()
+        });
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let cfg = Arc::clone(&config);
+                let h = handler.clone();
+                tokio::spawn(async move {
+                    if let Ok(running) = russh::server::run_stream(cfg, stream, h).await {
+                        let _ = running.await;
+                    }
+                });
+            }
+        });
+        (port, task)
+    }
+
+    #[tokio::test]
+    async fn ssh_config_alias_resolves_hostname_port_user_host_key_alias_and_skips_missing_keys() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let known_hosts = temp.path().join("known_hosts");
+        let host_key = load_key(&fixture("rsa"), None).expect("host key");
+        let user_key = load_key(&fixture("ed25519"), None).expect("user key");
+        let seen_users = Arc::new(Mutex::new(Vec::new()));
+
+        let (port, server_task) = spawn_test_ssh_server(
+            host_key.clone(),
+            TestSshServer {
+                expected_user: String::from("opsuser"),
+                expected_key: user_key.public_key().clone(),
+                allow_direct_tcpip: false,
+                seen_users: Arc::clone(&seen_users),
+                forwarded: Arc::new(Mutex::new(Vec::new())),
+            },
+        )
+        .await;
+
+        let cfg = SshConfig::parse(&format!(
+            r#"
+            Host prod-web
+                HostName 127.0.0.1
+                Port {port}
+                User opsuser
+                HostKeyAlias prod-web-kh
+                IdentityFile "{missing}"
+                IdentityFile "{valid}"
+                IdentitiesOnly yes
+            "#,
+            missing = temp.path().join("does-not-exist").display(),
+            valid = fixture("ed25519").display(),
+        ));
+
+        // Manually typed site with only the alias (default port 22, empty user, no key).
+        let site = manual_site("prod-web", 22, "", None);
+
+        // 1. Unknown host key reports the configured HostKeyAlias.
+        let err = connect_ssh_with_config(
+            &site,
+            &Credentials::default(),
+            None,
+            &cfg,
+            Some(&known_hosts),
+        )
+        .await
+        .err()
+        .expect("first connect should ask to trust host key");
+        let trusted_key = match err {
+            ConnectError::UnknownHostKey { host, key, .. } => {
+                assert_eq!(host, "prod-web-kh");
+                *key
+            }
+            other => panic!("expected UnknownHostKey, got {other:?}"),
+        };
+
+        // 2. Approving records HostKeyAlias in known_hosts, skips the missing first
+        //    IdentityFile, and authenticates with the second key as `opsuser`.
+        let conn = connect_ssh_with_config(
+            &site,
+            &Credentials::default(),
+            Some(trusted_key),
+            &cfg,
+            Some(&known_hosts),
+        )
+        .await
+        .expect("connect with approved host key");
+        assert!(!conn.ssh.is_closed());
+        assert_eq!(seen_users.lock().expect("users").as_slice(), ["opsuser"]);
+        let recorded = std::fs::read_to_string(&known_hosts).expect("read known_hosts");
+        assert!(
+            recorded.trim_start().starts_with("prod-web-kh "),
+            "HostKeyAlias should be stored directly without [host]:port: {recorded}"
+        );
+
+        // 3. Subsequent connect succeeds without passing approved_key again.
+        let conn2 = connect_ssh_with_config(
+            &site,
+            &Credentials::default(),
+            None,
+            &cfg,
+            Some(&known_hosts),
+        )
+        .await
+        .expect("connect with learned host key");
+        assert!(!conn2.ssh.is_closed());
+
+        // 4. If a different key of the same algorithm is recorded for that HostKeyAlias,
+        //    HostKeyChanged reports the configured HostKeyAlias.
+        let other_host_key = load_key(
+            &fixture("ed25519-protected"),
+            Some(&passphrase("correct horse battery staple")),
+        )
+        .expect("other ed25519 key");
+        let (port_ed, ed_task) = spawn_test_ssh_server(
+            load_key(&fixture("ed25519"), None).expect("ed25519 host key"),
+            TestSshServer {
+                expected_user: String::from("opsuser"),
+                expected_key: user_key.public_key().clone(),
+                allow_direct_tcpip: false,
+                seen_users: Arc::new(Mutex::new(Vec::new())),
+                forwarded: Arc::new(Mutex::new(Vec::new())),
+            },
+        )
+        .await;
+        let changed_hosts = temp.path().join("changed_known_hosts");
+        learn_known_hosts_path(
+            "prod-web-kh",
+            22,
+            other_host_key.public_key(),
+            &changed_hosts,
+        )
+        .expect("record stale key");
+        let cfg_ed = SshConfig::parse(&format!(
+            "Host prod-web\n  HostName 127.0.0.1\n  Port {port_ed}\n  \
+             User opsuser\n  HostKeyAlias prod-web-kh\n"
+        ));
+        let changed_err = connect_ssh_with_config(
+            &site,
+            &Credentials::default(),
+            None,
+            &cfg_ed,
+            Some(&changed_hosts),
+        )
+        .await
+        .err()
+        .expect("mismatched key should fail");
+        assert!(
+            matches!(
+                changed_err,
+                ConnectError::HostKeyChanged { ref host, .. } if host == "prod-web-kh"
+            ),
+            "expected HostKeyChanged for prod-web-kh, got {changed_err:?}"
+        );
+
+        ed_task.abort();
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn proxy_jump_tunnels_via_direct_tcpip_and_verifies_each_hop_host_key() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let known_hosts = temp.path().join("known_hosts");
+
+        let bastion_host_key = load_key(&fixture("rsa"), None).expect("bastion host key");
+        let target_host_key = load_key(&fixture("ed25519"), None).expect("target host key");
+        let bastion_user_key = load_key(&fixture("ed25519"), None).expect("bastion user key");
+        let target_user_key = load_key(&fixture("rsa"), None).expect("target user key");
+
+        let bastion_forwarded = Arc::new(Mutex::new(Vec::new()));
+        let target_users = Arc::new(Mutex::new(Vec::new()));
+
+        let (target_port, target_task) = spawn_test_ssh_server(
+            target_host_key.clone(),
+            TestSshServer {
+                expected_user: String::from("targetuser"),
+                expected_key: target_user_key.public_key().clone(),
+                allow_direct_tcpip: false,
+                seen_users: Arc::clone(&target_users),
+                forwarded: Arc::new(Mutex::new(Vec::new())),
+            },
+        )
+        .await;
+
+        let (bastion_port, bastion_task) = spawn_test_ssh_server(
+            bastion_host_key.clone(),
+            TestSshServer {
+                expected_user: String::from("jumpuser"),
+                expected_key: bastion_user_key.public_key().clone(),
+                allow_direct_tcpip: true,
+                seen_users: Arc::new(Mutex::new(Vec::new())),
+                forwarded: Arc::clone(&bastion_forwarded),
+            },
+        )
+        .await;
+
+        let cfg = SshConfig::parse(&format!(
+            r#"
+            Host bastion
+                HostName 127.0.0.1
+                Port {bastion_port}
+                User jumpuser
+                HostKeyAlias bastion-kh
+                IdentityFile "{bastion_key}"
+                IdentitiesOnly yes
+
+            Host private-box
+                HostName 127.0.0.1
+                Port {target_port}
+                User targetuser
+                HostKeyAlias private-kh
+                IdentityFile "{target_key}"
+                IdentitiesOnly yes
+                ProxyJump bastion
+            "#,
+            bastion_key = fixture("ed25519").display(),
+            target_key = fixture("rsa").display(),
+        ));
+
+        let site = cfg.find_host("private-box").expect("private-box").to_site();
+
+        // 1. First attempt stops on bastion's unknown host key.
+        let bastion_key = match connect_ssh_with_config(
+            &site,
+            &Credentials::default(),
+            None,
+            &cfg,
+            Some(&known_hosts),
+        )
+        .await
+        .err()
+        .expect("bastion key unknown")
+        {
+            ConnectError::UnknownHostKey { host, key, .. } => {
+                assert_eq!(host, "bastion-kh");
+                *key
+            }
+            other => panic!("expected UnknownHostKey for bastion, got {other:?}"),
+        };
+
+        // 2. Trusting bastion's key connects through bastion and stops on target's unknown key.
+        let target_key = match connect_ssh_with_config(
+            &site,
+            &Credentials::default(),
+            Some(bastion_key),
+            &cfg,
+            Some(&known_hosts),
+        )
+        .await
+        .err()
+        .expect("target key unknown")
+        {
+            ConnectError::UnknownHostKey { host, key, .. } => {
+                assert_eq!(host, "private-kh");
+                *key
+            }
+            other => panic!("expected UnknownHostKey for target, got {other:?}"),
+        };
+
+        // 3. Trusting target's key finishes the tunneled connection and keeps the jump alive.
+        let conn = connect_ssh_with_config(
+            &site,
+            &Credentials::default(),
+            Some(target_key),
+            &cfg,
+            Some(&known_hosts),
+        )
+        .await
+        .expect("tunneled proxy jump connect");
+        assert_eq!(conn._jumps.len(), 1);
+        assert!(!conn.ssh.is_closed());
+        assert_eq!(
+            bastion_forwarded.lock().expect("forwarded").last(),
+            Some(&(String::from("127.0.0.1"), u32::from(target_port)))
+        );
+        assert_eq!(
+            target_users.lock().expect("target users").as_slice(),
+            ["targetuser"]
+        );
+
+        bastion_task.abort();
+        target_task.abort();
+    }
+
+    #[tokio::test]
+    async fn pub_identity_file_falls_back_to_private_sibling_and_strict_site_key_still_errors() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let known_hosts = temp.path().join("known_hosts");
+        let host_key = load_key(&fixture("rsa"), None).expect("host key");
+        let user_key = load_key(&fixture("ed25519"), None).expect("user key");
+
+        // Write private key + sibling `.pub` file in temp dir.
+        let priv_path = temp.path().join("mykey");
+        let pub_path = temp.path().join("mykey.pub");
+        std::fs::copy(fixture("ed25519"), &priv_path).expect("copy priv");
+        std::fs::write(
+            &pub_path,
+            user_key.public_key().to_openssh().expect("openssh pub"),
+        )
+        .expect("write pub");
+
+        let (port, server_task) = spawn_test_ssh_server(
+            host_key.clone(),
+            TestSshServer {
+                expected_user: String::from("alice"),
+                expected_key: user_key.public_key().clone(),
+                allow_direct_tcpip: false,
+                seen_users: Arc::new(Mutex::new(Vec::new())),
+                forwarded: Arc::new(Mutex::new(Vec::new())),
+            },
+        )
+        .await;
+
+        learn_known_hosts_path("127.0.0.1", port, host_key.public_key(), &known_hosts)
+            .expect("learn host key");
+
+        // SSH config points IdentityFile directly at the `.pub` file.
+        let cfg = SshConfig::parse(&format!(
+            "Host pub-alias\n  HostName 127.0.0.1\n  Port {port}\n  \
+             User alice\n  IdentityFile \"{}\"\n",
+            pub_path.display()
+        ));
+        let site = cfg.find_host("pub-alias").expect("host").to_site();
+        let conn = connect_ssh_with_config(
+            &site,
+            &Credentials::default(),
+            None,
+            &cfg,
+            Some(&known_hosts),
+        )
+        .await
+        .expect("authenticate via sibling of .pub IdentityFile");
+        assert!(!conn.ssh.is_closed());
+
+        // Explicit missing key on a non-ssh-config saved site still returns KeyUnreadable.
+        let bad_site = manual_site(
+            "127.0.0.1",
+            port,
+            "alice",
+            Some(temp.path().join("missing-explicit-key")),
+        );
+        let err = connect_ssh_with_config(
+            &bad_site,
+            &Credentials::default(),
+            None,
+            &SshConfig::default(),
+            Some(&known_hosts),
+        )
+        .await
+        .err()
+        .expect("explicit missing key errors");
+        assert!(
+            matches!(err, ConnectError::KeyUnreadable { .. }),
+            "expected KeyUnreadable, got {err:?}"
+        );
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn keyboard_interactive_uses_resolved_ssh_config_user_when_site_user_empty() {
+        let host_key = load_key(&fixture("rsa"), None).expect("host key");
+        let user_key = load_key(&fixture("ed25519"), None).expect("user key");
+        let config = russh::server::Config {
+            keys: vec![host_key],
+            methods: MethodSet::from(&[MethodKind::PublicKey, MethodKind::KeyboardInteractive][..]),
+            auth_rejection_time: Duration::ZERO,
+            auth_rejection_time_initial: Some(Duration::ZERO),
+            ..Default::default()
+        };
+        let server = TwoFactor {
+            key: user_key.public_key().clone(),
+            code: Some(CODE),
+            key_accepted: false,
+        };
+        let (client_end, server_end) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            if let Ok(running) =
+                russh::server::run_stream(Arc::new(config), server_end, server).await
+            {
+                let _ = running.await;
+            }
+        });
+        let mut ssh =
+            client::connect_stream(Arc::new(client::Config::default()), client_end, TrustAll)
+                .await
+                .expect("handshake");
+
+        let cfg = SshConfig::parse(&format!(
+            "Host alias-2fa\n  User resolveduser\n  IdentityFile \"{}\"\n",
+            fixture("ed25519").display()
+        ));
+        let site = manual_site("alias-2fa", 22, "", None);
+        let plan = build_connection_plan(&site, &cfg).expect("plan");
+
+        let asked = Asked::default();
+        let credentials = with(Some(PASSWORD), Some(prompter(Some(&[CODE]), &asked)));
+        let interactive = authenticate_hop(&mut ssh, &plan.target, &credentials)
+            .await
+            .expect("2fa login");
+        assert!(interactive);
+        let asked = asked.lock().expect("asked");
+        assert_eq!(asked[0].server, "resolveduser@alias-2fa");
+    }
+
+    #[tokio::test]
+    async fn approved_key_is_single_use_across_proxy_jump_and_never_overwrites_changed_key() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let known_hosts = temp.path().join("known_hosts");
+
+        // Deliberately use the SAME host key on both bastion and target.
+        let shared_host_key = load_key(&fixture("ed25519"), None).expect("shared host key");
+        let user_key = load_key(&fixture("rsa"), None).expect("user key");
+
+        let (target_port, target_task) = spawn_test_ssh_server(
+            shared_host_key.clone(),
+            TestSshServer {
+                expected_user: String::from("targetuser"),
+                expected_key: user_key.public_key().clone(),
+                allow_direct_tcpip: false,
+                seen_users: Arc::new(Mutex::new(Vec::new())),
+                forwarded: Arc::new(Mutex::new(Vec::new())),
+            },
+        )
+        .await;
+
+        let (bastion_port, bastion_task) = spawn_test_ssh_server(
+            shared_host_key.clone(),
+            TestSshServer {
+                expected_user: String::from("jumpuser"),
+                expected_key: user_key.public_key().clone(),
+                allow_direct_tcpip: true,
+                seen_users: Arc::new(Mutex::new(Vec::new())),
+                forwarded: Arc::new(Mutex::new(Vec::new())),
+            },
+        )
+        .await;
+
+        let cfg = SshConfig::parse(&format!(
+            r#"
+            Host bastion
+                HostName 127.0.0.1
+                Port {bastion_port}
+                User jumpuser
+                HostKeyAlias bastion-shared
+                IdentityFile "{key}"
+                IdentitiesOnly yes
+
+            Host private-box
+                HostName 127.0.0.1
+                Port {target_port}
+                User targetuser
+                HostKeyAlias target-shared
+                IdentityFile "{key}"
+                IdentitiesOnly yes
+                ProxyJump bastion
+            "#,
+            key = fixture("rsa").display(),
+        ));
+        let site = cfg.find_host("private-box").expect("private-box").to_site();
+
+        // 1. First connect prompts for bastion's key.
+        let first_key = match connect_ssh_with_config(
+            &site,
+            &Credentials::default(),
+            None,
+            &cfg,
+            Some(&known_hosts),
+        )
+        .await
+        .err()
+        .expect("bastion unknown")
+        {
+            ConnectError::UnknownHostKey { host, key, .. } => {
+                assert_eq!(host, "bastion-shared");
+                *key
+            }
+            other => panic!("expected UnknownHostKey for bastion, got {other:?}"),
+        };
+
+        // 2. Approving once trusts ONLY bastion; target must still prompt even though it
+        //    presents the exact same public key.
+        let second_key = match connect_ssh_with_config(
+            &site,
+            &Credentials::default(),
+            Some(first_key),
+            &cfg,
+            Some(&known_hosts),
+        )
+        .await
+        .err()
+        .expect("target must still require explicit approval")
+        {
+            ConnectError::UnknownHostKey { host, key, .. } => {
+                assert_eq!(host, "target-shared");
+                *key
+            }
+            other => panic!("expected UnknownHostKey for target, got {other:?}"),
+        };
+
+        // 3. Approving the second prompt succeeds without duplicating bastion's line.
+        let conn = connect_ssh_with_config(
+            &site,
+            &Credentials::default(),
+            Some(second_key),
+            &cfg,
+            Some(&known_hosts),
+        )
+        .await
+        .expect("connect after approving both hops");
+        assert!(!conn.ssh.is_closed());
+
+        let contents = std::fs::read_to_string(&known_hosts).expect("read known_hosts");
+        let bastion_lines = contents
+            .lines()
+            .filter(|line| line.starts_with("bastion-shared "))
+            .count();
+        let target_lines = contents
+            .lines()
+            .filter(|line| line.starts_with("target-shared "))
+            .count();
+        assert_eq!(
+            bastion_lines, 1,
+            "must not duplicate bastion line: {contents}"
+        );
+        assert_eq!(target_lines, 1, "must record target once: {contents}");
+
+        // 4. Even when approved_key matches the server's new key, a HostKeyChanged mismatch
+        //    in known_hosts must NEVER be silently overwritten.
+        let changed_hosts = temp.path().join("changed_known_hosts");
+        let stale_key = load_key(
+            &fixture("ed25519-protected"),
+            Some(&passphrase("correct horse battery staple")),
+        )
+        .expect("stale key");
+        learn_known_hosts_path("bastion-shared", 22, stale_key.public_key(), &changed_hosts)
+            .expect("write stale key");
+        let before = std::fs::read_to_string(&changed_hosts).expect("read before");
+
+        let err = connect_ssh_with_config(
+            &site,
+            &Credentials::default(),
+            Some(shared_host_key.public_key().clone()),
+            &cfg,
+            Some(&changed_hosts),
+        )
+        .await
+        .err()
+        .expect("changed key must fail");
+        assert!(
+            matches!(err, ConnectError::HostKeyChanged { ref host, .. } if host == "bastion-shared"),
+            "expected HostKeyChanged, got {err:?}"
+        );
+        let after = std::fs::read_to_string(&changed_hosts).expect("read after");
+        assert_eq!(before, after, "changed known_hosts must not be modified");
+
+        bastion_task.abort();
+        target_task.abort();
     }
 }

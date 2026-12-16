@@ -58,6 +58,8 @@ pub enum ConnectError {
     /// The server's SSH key is not in `known_hosts`; the user must decide whether to
     /// trust it.
     UnknownHostKey {
+        /// Server (or jump host) whose key is unknown.
+        host: String,
         /// SHA256 fingerprint to show the user.
         fingerprint: String,
         /// The key, to trust and remember if the user agrees.
